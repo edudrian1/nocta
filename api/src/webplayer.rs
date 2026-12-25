@@ -6,9 +6,13 @@ use tao::{
     window::WindowBuilder,
 };
 use tokio::sync::mpsc::UnboundedSender;
-use wry::{MemoryUsageLevel, NewWindowResponse, WebContext, WebViewBuilder, WebViewExtWindows};
+use wry::{MemoryUsageLevel, NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 pub const PAGE: &str = include_str!("webplayer.html");
+
+/// Sent instead of a script: how much memory the page may keep. Separating the voice needs it all.
+pub const LEAN: &str = "memory:lean";
+pub const FULL: &str = "memory:full";
 
 pub struct WebPlayer {
     proxy: EventLoopProxy<String>,
@@ -41,6 +45,11 @@ impl WebPlayer {
                 .with_autoplay(true)
                 .with_initialization_script(include_str!("audio.js"))
                 .with_devtools(false)
+                // The hidden page does the voice separation: keep it at normal priority. The first two are wry's own.
+                .with_additional_browser_args(
+                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required \
+                     --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows",
+                )
                 .with_navigation_handler(move |target| target == allowed || target.starts_with(&format!("{allowed}?")))
                 .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
                 .with_ipc_handler(move |request| {
@@ -59,16 +68,19 @@ impl WebPlayer {
                 }
             };
 
-            if let Err(e) = webview.set_memory_usage_level(MemoryUsageLevel::Low) {
-                tracing::warn!("player memory level: {e}");
-            }
             let _ = ready_tx.send(Ok(event_loop.create_proxy()));
             event_loop.run(move |event, _, flow| {
                 *flow = ControlFlow::Wait;
-                if let Event::UserEvent(script) = event
-                    && let Err(e) = webview.evaluate_script(&script) {
-                        tracing::warn!("player script: {e}");
+                if let Event::UserEvent(script) = event {
+                    let done = match script.as_str() {
+                        LEAN => webview.set_memory_usage_level(MemoryUsageLevel::Low),
+                        FULL => webview.set_memory_usage_level(MemoryUsageLevel::Normal),
+                        script => webview.evaluate_script(script),
+                    };
+                    if let Err(e) = done {
+                        tracing::warn!("player: {e}");
                     }
+                }
                 let _ = (&window, &context);
             });
         })?;

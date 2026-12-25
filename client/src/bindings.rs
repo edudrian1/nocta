@@ -962,8 +962,8 @@ fn bind_shell(app: &App, ctx: &Ctx) {
     shell.on_fullscreen_lyrics_changed(move || {
         if let Some(app) = weak.upgrade() {
             let track = app.global::<Player>().get_track_id().to_string();
-            if app.global::<Shell>().get_fullscreen_lyrics() && !track.is_empty() && crate::panels::lyrics_track() != track {
-                c.load_lyrics(&app, track);
+            if app.global::<Shell>().get_fullscreen_lyrics() {
+                c.ensure_lyrics(&app, track);
             }
         }
     });

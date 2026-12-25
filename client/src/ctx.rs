@@ -584,8 +584,8 @@ impl Ctx {
         if matches!(app.global::<Shell>().get_right_panel().as_str(), "queue" | "nowplaying") {
             self.refresh_panel(app);
         }
-        let wants_lyrics = app.global::<Store>().get_page() == "lyrics" || (app.global::<Shell>().get_fullscreen() && app.global::<Shell>().get_fullscreen_lyrics());
-        if wants_lyrics && crate::panels::lyrics_track() != track_id {
+        // Every song, so the lyrics are already there when they are opened.
+        if !track_id.is_empty() && crate::panels::lyrics_track() != track_id {
             self.load_lyrics(app, track_id.to_owned());
         }
     }
@@ -682,7 +682,12 @@ impl Ctx {
         }
         self.navigate(app, Route::Lyrics);
         let track = app.global::<Player>().get_track_id().to_string();
-        if !track.is_empty() {
+        self.ensure_lyrics(app, track);
+    }
+
+    /// Loads them only when missing, which includes an earlier attempt that failed.
+    pub fn ensure_lyrics(&self, app: &App, track: String) {
+        if !track.is_empty() && (crate::panels::lyrics_track() != track || app.global::<Panels>().get_lyrics_state() == "none") {
             self.load_lyrics(app, track);
         }
     }

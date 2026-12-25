@@ -21,6 +21,7 @@ struct Monitor {
 }
 
 thread_local! {
+    static PANEL: RefCell<slint::SharedString> = RefCell::new(slint::SharedString::new());
     static NORMAL: RefCell<Option<Geometry>> = const { RefCell::new(None) };
 }
 
@@ -190,6 +191,13 @@ pub fn toggle_fullscreen(app: &App) {
     }
     app.window().set_fullscreen(full);
     shell.set_fullscreen(full);
+    // Side panels float over the full screen view, so it opens clean and the old panel comes back after.
+    if full {
+        PANEL.with(|p| *p.borrow_mut() = shell.get_right_panel());
+        shell.set_right_panel("".into());
+    } else {
+        shell.set_right_panel(PANEL.with(|p| p.borrow().clone()));
+    }
 }
 
 /// Keeps window.json current while the window is in its normal shape.

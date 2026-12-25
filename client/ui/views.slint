@@ -3,12 +3,31 @@ import { Icon, Icons } from "icons.slint";
 import { IconButton, Slider, LikeButton } from "components.slint";
 import { PlayButton, PlayerBar } from "playerbar.slint";
 import { MixPanel } from "mix.slint";
+import { QueuePanel, DevicesPanel } from "panels.slint";
 import { Player, Shell, Panels } from "store.slint";
 
 component FullscreenLyrics inherits Rectangle {
     property <length> column: min(980px, root.width - 96px);
     property <length> follow-y: 0px;
-    animate follow-y { duration: 420ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate follow-y { duration: root.placed ? 420ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // Opens on the line being sung, without scrolling there from the top.
+    property <bool> placing: false;
+    property <bool> placed: false;
+    property <string> ready: Panels.lyrics-state;
+    changed ready => {
+        root.placed = false;
+        root.placing = false;
+    }
+    Timer {
+        interval: 16ms;
+        running: root.ready == "ready" && !root.placed;
+        triggered => {
+            if root.placing {
+                root.placed = true;
+            }
+            root.placing = true;
+        }
+    }
     changed follow-y => {
         flick.content-y = -max(0px, min(root.follow-y, flick.content-height - flick.height));
     }
@@ -28,11 +47,20 @@ component FullscreenLyrics inherits Rectangle {
             for line in Panels.lyrics: Rectangle {
                 property <bool> sung: Panels.lyrics-synced && Player.position >= line.end;
                 property <bool> current: Panels.lyrics-synced && Player.position >= line.start && Player.position < line.end;
-                changed current => {
+                function follow() {
                     if self.current {
                         root.follow-y = self.y - flick.height * 0.32;
+                        if !root.placed {
+                            flick.content-y = -max(0px, min(root.follow-y, flick.content-height - flick.height));
+                        }
                     }
                 }
+                property <bool> placing: root.placing;
+                changed placing => { self.follow(); }
+                // Fades out before reaching the title above and the player bar below.
+                property <length> top: self.y + flick.content-y;
+                opacity: max(0, min(1, (self.top + 24px) / 110px, (flick.height - self.top - self.height) / 130px));
+                changed current => { self.follow(); }
 
                 height: text.preferred-height;
 
@@ -257,14 +285,16 @@ export component FullscreenView inherits Rectangle {
             }
         }
 
-        if Shell.right-panel == "mix": Rectangle {
+        if Shell.right-panel == "mix" || Shell.right-panel == "queue" || Shell.right-panel == "devices": Rectangle {
             x: root.width - self.width - 24px;
             y: 72px;
-            width: 340px;
-            height: min(620px, root.stage-height - 80px);
+            width: 360px;
+            height: min(660px, root.stage-height - 80px);
             border-radius: Theme.radius;
-            background: #000000a6;
-            MixPanel { }
+            background: #0c0c12f0;
+            if Shell.right-panel == "mix": MixPanel { }
+            if Shell.right-panel == "queue": QueuePanel { }
+            if Shell.right-panel == "devices": DevicesPanel { }
         }
 
         PlayerBar {

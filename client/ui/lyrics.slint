@@ -16,7 +16,25 @@ export component LyricsPage inherits Rectangle {
 
     property <length> pad: max(24px, root.width * 0.08);
     property <length> follow-y: 0px;
-    animate follow-y { duration: 420ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate follow-y { duration: root.placed ? 420ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // Opens on the line being sung, without scrolling there from the top.
+    property <bool> placing: false;
+    property <bool> placed: false;
+    property <string> ready: Panels.lyrics-state;
+    changed ready => {
+        root.placed = false;
+        root.placing = false;
+    }
+    Timer {
+        interval: 16ms;
+        running: root.ready == "ready" && !root.placed;
+        triggered => {
+            if root.placing {
+                root.placed = true;
+            }
+            root.placing = true;
+        }
+    }
     changed follow-y => {
         flick.content-y = -max(0px, min(root.follow-y, flick.content-height - flick.height));
     }
@@ -43,11 +61,17 @@ export component LyricsPage inherits Rectangle {
             for line[i] in Panels.lyrics: Rectangle {
                 property <bool> sung: Panels.lyrics-synced && Player.position >= line.end;
                 property <bool> current: Panels.lyrics-synced && Player.position >= line.start && Player.position < line.end;
-                changed current => {
+                function follow() {
                     if self.current {
                         root.follow-y = self.y - flick.height * 0.3;
+                        if !root.placed {
+                            flick.content-y = -max(0px, min(root.follow-y, flick.content-height - flick.height));
+                        }
                     }
                 }
+                property <bool> placing: root.placing;
+                changed placing => { self.follow(); }
+                changed current => { self.follow(); }
 
                 height: text.preferred-height;
 

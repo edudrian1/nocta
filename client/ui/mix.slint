@@ -83,21 +83,27 @@ export component MixPanel inherits Rectangle {
 
                 VerticalLayout {
                     spacing: 8px;
+                    Mode { text: "Normal"; icon: Icons.note; mix: [1, 1, 1, 1]; }
                     HorizontalLayout {
                         spacing: 8px;
-                        Mode { text: "Normal"; icon: Icons.note; mix: [1, 1, 1, 1]; }
                         Mode { text: "Solo voz"; icon: Icons.lyrics; mix: [1, 0, 0, 0]; }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
                         Mode { text: "Karaoke"; icon: Icons.friends; mix: [0, 1, 1, 1]; }
-                        Mode { text: "Instrumentos"; icon: Icons.album; mix: [0, 1, 0, 0]; }
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Mode { text: "Bajo"; icon: Icons.speaker-box; mix: [0, 0, 1, 0]; }
+                        Mode { text: "Instrumentos"; icon: Icons.album; mix: [0, 1, 0, 0]; }
                         Mode { text: "Percusión"; icon: Icons.sliders; mix: [0, 0, 0.6, 1]; }
                     }
+                }
+
+                Text {
+                    text: Prefs.mix-engine == "ai" ? "IA activa: separa la voz en tu tarjeta gráfica. La música va más o menos un segundo por detrás."
+                        : Prefs.mix-engine == "loading" ? "Preparando la IA… Mientras tanto suena un filtro básico."
+                        : Prefs.mix-engine == "filter" ? "La IA se ha parado (\{Prefs.mix-reason}) y suena un filtro básico. Vuelve a pulsar el modo para reintentarlo."
+                        : "Al elegir un modo, una IA separa la voz de los instrumentos. Solo actúa cuando la música suena en este PC.";
+                    color: Theme.text-dim;
+                    font-size: 12px;
+                    wrap: word-wrap;
                 }
 
                 VerticalLayout {
@@ -106,10 +112,24 @@ export component MixPanel inherits Rectangle {
                     HorizontalLayout {
                         alignment: start;
                         spacing: 6px;
-                        for choice in [{ label: "No", db: 0 }, { label: "Suave", db: 4 }, { label: "Fuerte", db: 7 }, { label: "Máximo", db: 11 }]: Chip {
+                        for choice in [{ label: "No", db: 0 }, { label: "Suave", db: 5 }, { label: "Fuerte", db: 9 }, { label: "Máximo", db: 14 }]: Chip {
                             text: choice.label;
                             active: Prefs.bass-boost == choice.db;
                             clicked => { Prefs.bass-boost = choice.db; Prefs.audio-changed(); }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 10px;
+                    Text { text: "Volumen extra"; color: Theme.text; font-size: 14px; font-weight: 700; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        for choice in [{ label: "No", times: 1.0 }, { label: "150 %", times: 1.5 }, { label: "200 %", times: 2.0 }, { label: "300 %", times: 3.0 }]: Chip {
+                            text: choice.label;
+                            active: Prefs.volume-boost == choice.times;
+                            clicked => { Prefs.volume-boost = choice.times; Prefs.audio-changed(); }
                         }
                     }
                 }
@@ -120,16 +140,6 @@ export component MixPanel inherits Rectangle {
                     Fader { text: "Instrumentos"; value: Prefs.mix-instruments; moved(v) => { Prefs.mix-instruments = v; Prefs.audio-changed(); } }
                     Fader { text: "Bajo"; value: Prefs.mix-bass; moved(v) => { Prefs.mix-bass = v; Prefs.audio-changed(); } }
                     Fader { text: "Percusión y brillo"; value: Prefs.mix-percussion; moved(v) => { Prefs.mix-percussion = v; Prefs.audio-changed(); } }
-                }
-
-                Text {
-                    text: Prefs.mix-engine == "ai" ? "IA activa: separa la voz en tu tarjeta gráfica. La música va un poco más de un segundo por detrás."
-                        : Prefs.mix-engine == "loading" ? "Preparando la IA… Mientras tanto suena un filtro básico."
-                        : Prefs.mix-engine == "filter" ? "La IA no funciona en este PC, así que se usa un filtro básico que puede dejar restos."
-                        : "Al elegir un modo, una IA separa la voz de los instrumentos. Solo actúa cuando la música suena en este PC.";
-                    color: Theme.text-dim;
-                    font-size: 12px;
-                    wrap: word-wrap;
                 }
             }
         }

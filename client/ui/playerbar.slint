@@ -317,7 +317,7 @@ export component PlayerBar inherits Rectangle {
             }
         }
 
-        if !Plugins.hidden.now-playing: IconButton {
+        if !Plugins.hidden.now-playing && !Shell.fullscreen: IconButton {
             y: 20px;
             icon: Icons.panel;
             icon-size: 18px;

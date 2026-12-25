@@ -10,6 +10,7 @@ pub struct Settings {
     pub show_friends: bool,
     pub ambient: bool,
     pub bass_boost: f32,
+    pub volume_boost: f32,
     pub mix: [f32; 4],
     pub right_panel: String,
     pub library_collapsed: bool,
@@ -36,7 +37,8 @@ impl Default for Settings {
             open_on_play: true,
             show_friends: true,
             ambient: true,
-            bass_boost: 7.0,
+            bass_boost: 9.0,
+            volume_boost: 1.0,
             mix: [1.0; 4],
             right_panel: "nowplaying".into(),
             library_collapsed: false,
@@ -91,6 +93,7 @@ pub fn audio_body(app: &App) -> serde_json::Value {
         "eq": prefs.get_eq_on(),
         "bands": bands,
         "bass": prefs.get_bass_boost(),
+        "boost": prefs.get_volume_boost(),
         "mix": [prefs.get_mix_voice(), prefs.get_mix_instruments(), prefs.get_mix_bass(), prefs.get_mix_percussion()],
         "level": prefs.get_audio_level().as_str(),
         "mono": prefs.get_mono(),
@@ -159,7 +162,14 @@ pub fn load(app: &App) {
     bands.resize(6, 0.0);
     prefs.set_eq_bands(slint::ModelRc::from(std::rc::Rc::new(slint::VecModel::from(bands))));
     prefs.set_eq_on(settings.eq);
-    prefs.set_bass_boost(settings.bass_boost.clamp(0.0, 12.0));
+    prefs.set_volume_boost(settings.volume_boost.clamp(1.0, 3.0));
+    // The levels saved by 0.2.0 and earlier were softer.
+    prefs.set_bass_boost(match settings.bass_boost {
+        4.0 => 5.0,
+        7.0 => 9.0,
+        11.0 => 14.0,
+        other => other.clamp(0.0, 15.0),
+    });
     prefs.set_eq_preset(settings.eq_preset.as_str().into());
     prefs.set_audio_level(settings.level.as_str().into());
     prefs.set_mono(settings.mono);
@@ -180,6 +190,7 @@ fn current(app: &App) -> Settings {
         on_close: prefs.get_on_close().to_string(),
         start_with_windows: prefs.get_start_with_windows(),
         bass_boost: prefs.get_bass_boost(),
+        volume_boost: prefs.get_volume_boost(),
         eq: prefs.get_eq_on(),
         eq_bands: (0..6).map(|i| prefs.get_eq_bands().row_data(i).unwrap_or(0.0)).collect(),
         eq_preset: prefs.get_eq_preset().to_string(),

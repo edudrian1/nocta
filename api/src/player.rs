@@ -3,7 +3,7 @@ use crate::{
     config::Config,
     models::{ArtistRef, NowPlaying, PlayerState},
     web::WebApi,
-    webplayer::WebPlayer,
+    webplayer::{FULL, LEAN, WebPlayer},
 };
 use anyhow::anyhow;
 use librespot::{
@@ -75,6 +75,8 @@ pub struct AudioSettings {
     pub mix: [f32; 4],
     #[serde(default)]
     pub bass: f32,
+    #[serde(default = "no_boost")]
+    pub boost: f32,
     pub level: String,
     pub mono: bool,
     pub curve: String,
@@ -94,19 +96,24 @@ fn enabled() -> bool {
     true
 }
 
+fn no_boost() -> f32 {
+    1.0
+}
+
 fn flat_mix() -> [f32; 4] {
     [1.0; 4]
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { eq: false, bands: [0.0; 6], mix: flat_mix(), bass: 0.0, level: "normal".into(), mono: false, curve: "natural".into(), fade: 0, quality: very_high(), normalize: true }
+        Self { eq: false, bands: [0.0; 6], mix: flat_mix(), bass: 0.0, boost: 1.0, level: "normal".into(), mono: false, curve: "natural".into(), fade: 0, quality: very_high(), normalize: true }
     }
 }
 
 impl AudioSettings {
     pub fn sanitized(mut self) -> Self {
-        self.bass = if self.bass.is_finite() { self.bass.clamp(0.0, 12.0) } else { 0.0 };
+        self.boost = if self.boost.is_finite() { self.boost.clamp(1.0, 3.0) } else { 1.0 };
+        self.bass = if self.bass.is_finite() { self.bass.clamp(0.0, 15.0) } else { 0.0 };
         for level in self.mix.iter_mut() {
             *level = if level.is_finite() { level.clamp(0.0, 1.5) } else { 1.0 };
         }
@@ -251,6 +258,7 @@ impl Engine {
         let local = self.state().await;
         let state = PlayerState {
             mix_engine: String::new(),
+            mix_reason: String::new(),
             mix_delay_ms: 0,
             ready: local.ready,
             track: v.get("item").filter(|t| !t.is_null()).map(now_playing).or(local.track),
@@ -509,8 +517,11 @@ impl Engine {
                 "mix" => {
                     let engine = msg.get("engine").and_then(Value::as_str).filter(|e| matches!(*e, "loading" | "ai" | "filter")).unwrap_or_default().to_owned();
                     let delay = msg.get("delay").and_then(Value::as_u64).unwrap_or(0).min(10_000) as u32;
+                    let reason: String = msg.get("reason").and_then(Value::as_str).unwrap_or_default().chars().take(120).collect();
+                    self.eval(if engine.is_empty() { LEAN } else { FULL }.into());
                     self.update(|s| {
                         s.mix_engine = engine;
+                        s.mix_reason = reason;
                         s.mix_delay_ms = delay;
                     })
                     .await;

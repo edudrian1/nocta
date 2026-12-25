@@ -354,6 +354,7 @@ pub fn apply_player(app: &App, state: &models::PlayerState) -> Option<TrackChang
         player.set_volume(state.volume as f32 / 100.0);
     }
     app.global::<crate::Prefs>().set_mix_engine(state.mix_engine.as_str().into());
+    app.global::<crate::Prefs>().set_mix_reason(state.mix_reason.as_str().into());
     // Separated music plays a little later; the lyrics and the time follow what is heard.
     let position = state.position_ms.saturating_sub(state.mix_delay_ms) as f32;
     player.set_position(position);

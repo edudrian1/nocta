@@ -5,7 +5,7 @@ importScripts("/webplayer/ort.webgpu.min.js");
 const HOP = 1024, FRAMES = 256, N = 4096, BINS = 2048;
 const BLOCK = 32768, AHEAD = 4096, FADE = 2048;
 const WINDOW = HOP * (FRAMES - 1);
-const TOO_SLOW = 480;
+const TOO_SLOW = 650; // One block lasts 743 ms
 
 const hann = Float32Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
 const cos = Float64Array.from({ length: N / 2 }, (_, i) => Math.cos((2 * Math.PI * i) / N));
@@ -116,12 +116,12 @@ async function load(provider) {
   ort.env.wasm.numThreads = 1;
   session = await ort.InferenceSession.create("/webplayer/voz.onnx", { executionProviders: [provider] });
   const silent = new Float32Array(WINDOW);
-  let ms = 0;
-  // The first runs also compile the shaders, so only the last one counts.
+  let ms = Infinity;
+  // The first runs also compile the shaders, so the best one counts.
   for (let i = 0; i < 3; i++) {
     const at = performance.now();
     await infer(silent, silent);
-    ms = performance.now() - at;
+    ms = Math.min(ms, performance.now() - at);
   }
   return ms;
 }
@@ -134,7 +134,12 @@ async function separate({ id, left, right }) {
     s = { left: new Float32Array(WINDOW), right: new Float32Array(WINDOW), tail: null };
     streams.set(id, s);
   }
+  // The first message of a stream brings a whole window of music already played.
   for (const [whole, block] of [[s.left, left], [s.right, right]]) {
+    if (block.length === WINDOW) {
+      whole.set(block);
+      continue;
+    }
     whole.copyWithin(0, BLOCK);
     whole.set(block, WINDOW - BLOCK);
   }

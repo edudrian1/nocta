@@ -91,6 +91,8 @@ pub struct PlayerState {
     #[serde(default)]
     pub mix_engine: String,
     #[serde(default)]
+    pub mix_reason: String,
+    #[serde(default)]
     pub mix_delay_ms: u32,
     #[serde(default)]
     pub context: Option<String>,

@@ -91,6 +91,7 @@ pub struct PlayerState {
     pub repeat: String,
     pub volume: u8,
     pub mix_engine: String,
+    pub mix_reason: String,
     pub mix_delay_ms: u32,
     pub context: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

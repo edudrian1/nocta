@@ -5,7 +5,7 @@
   const isTop = window === window.top;
   if (!isTop && location.origin !== SDK) return;
 
-  let settings = { eq: false, bands: [0, 0, 0, 0, 0, 0], level: "normal", mono: false, fade: 0, quality: "very_high", normalize: true, mix: [1, 1, 1, 1], bass: 0 };
+  let settings = { eq: false, bands: [0, 0, 0, 0, 0, 0], level: "normal", mono: false, fade: 0, quality: "very_high", normalize: true, mix: [1, 1, 1, 1], bass: 0, boost: 1 };
   const gains = new Map();
   const trackGains = new Map();
   let trackGain = 0;
@@ -90,11 +90,14 @@
     g.mix(settings.mix || [1, 1, 1, 1]);
     g.filters.forEach((f, i) => f.gain.setTargetAtTime(settings.eq ? Math.max(-12, Math.min(12, settings.bands[i] || 0)) : 0, now, 0.03));
     const norm = settings.normalize ? Math.pow(10, Math.max(-12, Math.min(12, trackGain)) / 20) : 1;
-    const bass = Math.max(0, Math.min(12, Number(settings.bass) || 0));
+    const bass = Math.max(0, Math.min(15, Number(settings.bass) || 0));
     g.bass.gain.setTargetAtTime(bass, now, 0.05);
+    const boost = Math.max(1, Math.min(3, Number(settings.boost) || 1));
+    // The browser adds 1.65 dB on its own when this limiter is on; take it back so modes sound equally loud.
+    const guard = settings.level !== "loud" && boost === 1 && (bass > 0 || !isFlat(settings.mix));
     // Leave some headroom for the boost; the limiter below catches the rest.
-    g.gain.gain.setTargetAtTime(levelGain(settings.level) * norm * Math.pow(10, (-0.35 * bass) / 20), now, 0.05);
-    const limit = settings.level === "loud" || bass > 0;
+    g.gain.gain.setTargetAtTime(levelGain(settings.level) * norm * boost * Math.pow(10, (-0.3 * bass - (guard ? 1.65 : 0)) / 20), now, 0.05);
+    const limit = settings.level === "loud" || boost > 1 || guard;
     g.limiter.threshold.setValueAtTime(limit ? -3 : 0, now);
     g.limiter.ratio.setValueAtTime(limit ? 12 : 1, now);
     g.mono.channelCount = settings.mono ? 1 : 2;
@@ -107,8 +110,8 @@
   const isFlat = levels => [0, 1, 2, 3].every(i => Math.abs((levels && Number.isFinite(levels[i]) ? levels[i] : 1) - 1) < 0.01);
   const brain = (() => {
     const sinks = new Map();
-    let worker = null, state = "", idle = 0;
-    const tell = (engine, delay) => window.ipc && window.ipc.postMessage(JSON.stringify({ type: "mix", engine, delay: delay || 0 }));
+    let worker = null, state = "", mixing = false, failedAt = 0, reason = "";
+    const tell = (engine, delay) => window.ipc && window.ipc.postMessage(JSON.stringify({ type: "mix", engine, delay: delay || 0, reason: engine === "filter" ? reason : "" }));
     const receive = (id, stems) => {
       const sink = sinks.get(id);
       if (typeof sink === "function") sink(stems);
@@ -116,7 +119,8 @@
     };
     const setState = next => {
       state = next;
-      if (next !== "ready") tell(next === "loading" ? "loading" : next === "failed" ? "filter" : "");
+      if (next === "failed") failedAt = Date.now();
+      if (mixing && next !== "ready") tell(next === "loading" ? "loading" : "filter");
       announce();
     };
     const announce = () => {
@@ -128,31 +132,35 @@
     const stop = () => {
       if (worker) worker.terminate();
       worker = null;
-      if (state !== "failed") state = "";
+    };
+    const load = () => {
+      setState("loading");
+      worker = new Worker("/webplayer/separator.js");
+      worker.onmessage = ({ data }) => {
+        if (data.ready) return setState("ready");
+        if (data.stems) return receive(data.id, data.stems);
+        reason = data.ms ? `${data.failed} ${data.ms} ms` : String(data.failed);
+        stop();
+        setState("failed");
+      };
+      worker.onerror = e => {
+        reason = String(e.message || "worker");
+        stop();
+        setState("failed");
+      };
+      worker.postMessage({ load: "webgpu" });
     };
     return {
       announce,
       tell,
-      // Loaded on first use, unloaded after a minute back on Normal: idle costs nothing.
+      // Loaded as soon as the player opens and kept: it only uses the graphics card while mixing.
       want(on) {
-        clearTimeout(idle);
-        if (!on) {
-          tell("");
-          idle = setTimeout(stop, 60000);
-          return;
-        }
-        if (state === "failed") return tell("filter");
-        if (worker) return announce();
-        setState("loading");
-        worker = new Worker("/webplayer/separator.js");
-        worker.onmessage = ({ data }) => {
-          if (data.ready) return setState("ready");
-          if (data.stems) return receive(data.id, data.stems);
-          stop();
-          setState("failed");
-        };
-        worker.onerror = () => { stop(); setState("failed"); };
-        worker.postMessage({ load: "webgpu" });
+        if (on === mixing && (state === "ready" || state === "loading")) return;
+        mixing = on;
+        const retry = on && state === "failed" && Date.now() - failedAt > 3000;
+        if (!worker && (state === "" || retry)) load();
+        if (!on) tell("");
+        else if (state !== "ready") tell(state === "failed" ? "filter" : "loading");
       },
       feed(sink, id, left, right) {
         if (!worker || state !== "ready") return;
@@ -163,7 +171,7 @@
         sinks.delete(id);
         if (worker) worker.postMessage({ drop: id });
       },
-      failed() { stop(); setState("failed"); },
+      failed() { reason = "gaps"; stop(); setState("failed"); },
     };
   })();
   const remote = message => window.parent.postMessage({ rustifyBrain: message }, "*");
@@ -171,9 +179,10 @@
   const drop = id => (isTop ? brain.drop(id) : remote({ drop: id }));
   const separators = new Map();
 
-  // Streams an element through the network and plays the two stems back, a little over a second later.
+  // Streams an element through the network and plays the two stems back, about a second later.
+  // It always remembers the last seconds, so turning a mode on has music to work with at once.
   const separator = (ctx, input, el) => {
-    const SIZE = 4096, MARGIN = 2 * SIZE, LAG = 6144; // LAG: AHEAD + FADE in separator.js
+    const SIZE = 4096, MARGIN = 2 * SIZE, LAG = 6144, WINDOW = 1024 * 255; // LAG and WINDOW match separator.js
     const tap = ctx.createScriptProcessor(SIZE, 2, 4);
     const output = ctx.createChannelSplitter(4);
     const pair = (a, b) => {
@@ -182,18 +191,23 @@
       output.connect(merge, b, 1);
       return merge;
     };
-    let wanted = false, able = false, linked = false;
-    let id = "", block = null, filled = 0, queue = [], offset = 0, waiting = MARGIN, fed = 0, played = 0, running = false, misses = 0;
-    let onRunning = () => {};
-    const setRunning = on => {
-      if (running === on) return;
-      running = on;
-      onRunning(on);
+    const past = [new Float32Array(WINDOW), new Float32Array(WINDOW)];
+    let wanted = false, able = false, linked = false, known = 0;
+    let id = "", block = null, filled = 0, queue = [], offset = 0, cushion = MARGIN, waiting = MARGIN, fed = 0, played = 0, misses = [];
+    let route = "live", starved = false;
+    let onRoute = () => {}, onLevel = () => {};
+    // live: untouched path. hold: silent until the stems of a new song or position arrive. stems: separated.
+    const setRoute = next => {
+      if (route === next) return;
+      route = next;
+      onRoute(next);
+      if (!wanted || !able) return;
+      const on = next === "stems";
       const delay = on ? Math.round(((fed + filled - played + LAG) / RATE) * 1000) : 0;
       if (isTop) brain.tell(on ? "ai" : "loading", delay);
       else remote({ tell: on ? "ai" : "loading", delay });
     };
-    const reset = () => {
+    const clear = () => {
       if (id) {
         separators.delete(id);
         drop(id);
@@ -202,75 +216,103 @@
       block = null;
       filled = fed = played = offset = 0;
       queue = [];
-      waiting = MARGIN;
-      if (wanted && able) setRunning(false);
-      else if (running) { running = false; onRunning(false); }
+      waiting = cushion;
+    };
+    const jump = () => {
+      clear();
+      past.forEach(p => p.fill(0));
+      known = 0;
+      setRoute(wanted && able ? "hold" : "live");
     };
     const receive = stems => queue.push(stems);
-    tap.onaudioprocess = e => {
-      const outs = [0, 1, 2, 3].map(c => e.outputBuffer.getChannelData(c));
-      outs.forEach(o => o.fill(0));
-      if (!wanted || !able || (el.paused && !el.ended)) return;
+    const send = (left, right) => {
       if (!id) {
         id = Math.random().toString(36).slice(2) + Date.now();
         separators.set(id, receive);
       }
-      if (!block) block = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
-      block[0].set(e.inputBuffer.getChannelData(0), filled);
-      block[1].set(e.inputBuffer.getChannelData(1), filled);
-      filled += SIZE;
-      if (filled === BLOCK) {
-        feed(id, block[0], block[1], receive);
-        fed += BLOCK;
-        block = null;
-        filled = 0;
+      feed(id, left, right, receive);
+      fed += BLOCK;
+    };
+    tap.onaudioprocess = e => {
+      const outs = [0, 1, 2, 3].map(c => e.outputBuffer.getChannelData(c));
+      outs.forEach(o => o.fill(0));
+      if (el.paused && !el.ended) return;
+      const ins = [0, 1].map(c => e.inputBuffer.getChannelData(c));
+      past.forEach((p, c) => {
+        p.copyWithin(0, SIZE);
+        p.set(ins[c], WINDOW - SIZE);
+      });
+      known += SIZE;
+      if (!wanted || !able) return;
+      if (!id) {
+        if (known < BLOCK) return;
+        send(past[0].slice(), past[1].slice());
+      } else {
+        if (!block) block = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
+        block.forEach((b, c) => b.set(ins[c], filled));
+        filled += SIZE;
+        if (filled === BLOCK) {
+          filled = 0;
+          send(block[0], block[1]);
+          block = null;
+        }
       }
       if (!queue.length) {
-        // Four gaps in one song means this graphics card can't keep up.
-        if (running && ++misses >= 4) return isTop ? brain.failed() : remote({ failed: true });
-        waiting = MARGIN;
+        // A gap grows the cushion. Only many in a row mean the graphics card can't keep up.
+        if (route === "stems" && !starved) {
+          const now = ctx.currentTime;
+          misses = misses.filter(at => now - at < 20).concat(now);
+          cushion = Math.min(cushion + 2 * SIZE, BLOCK);
+          if (misses.length >= 6) return isTop ? brain.failed() : remote({ failed: true });
+        }
+        starved = true;
+        waiting = cushion;
         return;
       }
       if (waiting > 0) {
         waiting -= SIZE;
         return;
       }
+      starved = false;
       outs.forEach((o, c) => o.set(queue[0][c].subarray(offset, offset + SIZE)));
+      onLevel(outs);
       offset += SIZE;
       played += SIZE;
       if (offset >= BLOCK) {
         queue.shift();
         offset = 0;
       }
-      setRunning(true);
-    };
-    const link = on => {
-      if (linked === on) return;
-      linked = on;
-      if (on) {
-        input.connect(tap);
-        tap.connect(output);
-      } else {
-        input.disconnect(tap);
-        tap.disconnect(output);
-      }
+      setRoute("stems");
     };
     const refresh = () => {
-      const on = wanted && able;
-      link(on);
-      if (!on) reset();
+      if (linked !== able) {
+        linked = able;
+        if (able) {
+          input.connect(tap);
+          tap.connect(output);
+        } else {
+          input.disconnect(tap);
+          tap.disconnect(output);
+          known = 0;
+        }
+      }
+      if (!wanted || !able) {
+        clear();
+        setRoute("live");
+      }
     };
-    el.addEventListener("seeking", reset);
+    el.addEventListener("seeking", jump);
     el.addEventListener("loadstart", () => {
-      misses = 0;
-      if (!el.ended) reset();
+      misses = [];
+      if (!el.ended) jump();
     });
     return {
       voice: pair(0, 1),
       rest: pair(2, 3),
       want(on) { if (wanted !== on) { wanted = on; refresh(); } },
       available(on) { if (able !== on) { able = on; refresh(); } },
-      running(f) { onRunning = f; },
+      routed(f) { onRoute = f; },
+      metered(f) { onLevel = f; },
     };
   };
 
@@ -356,18 +398,50 @@
     const late = ctx.createGain();
     late.gain.value = 0;
     late.connect(output);
-    const voice = gain(1, net.voice, late);
+    const bus = ctx.createGain();
+    const makeup = gain(1, bus, late);
+    const voice = gain(1, net.voice, bus);
     const rest = mixer(ctx, net.rest);
-    rest.output.connect(late);
-    net.running(on => {
-      live.gain.setTargetAtTime(on ? 0 : 1, ctx.currentTime, 0.03);
-      late.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.03);
+    rest.output.connect(bus);
+    // Taking parts away leaves the music quieter: bring what is left back to the song's own loudness.
+    const sides = ctx.createChannelSplitter(2);
+    bus.connect(sides);
+    const meters = [0, 1].map(c => {
+      const a = ctx.createAnalyser();
+      a.fftSize = 4096;
+      sides.connect(a, c);
+      return a;
+    });
+    const wave = new Float32Array(4096);
+    let whole = 0, kept = 0, frames = 0, top = 1, last = "";
+    net.metered(([vl, vr, rl, rr]) => {
+      let before = 0, after = 0;
+      for (let i = 0; i < vl.length; i++) before += (vl[i] + rl[i]) ** 2 + (vr[i] + rr[i]) ** 2;
+      for (const m of meters) {
+        m.getFloatTimeDomainData(wave);
+        for (const x of wave) after += x * x;
+      }
+      before *= top * top;
+      // Silences, such as the pauses between verses, say nothing about loudness.
+      if (after < before * 0.01 || before < 1e-3) return;
+      const keep = Math.min(++frames, 60);
+      whole += (before - whole) / keep;
+      kept += (after - kept) / keep;
+      if (frames > 2) makeup.gain.setTargetAtTime(Math.max(1, Math.min(2.8, Math.sqrt(whole / kept))), ctx.currentTime, 0.25);
+    });
+    net.routed(route => {
+      live.gain.setTargetAtTime(route === "live" ? 1 : 0, ctx.currentTime, 0.03);
+      late.gain.setTargetAtTime(route === "stems" ? 1 : 0, ctx.currentTime, 0.03);
     });
     const set = levels => {
       plain.set(levels);
       const level = i => Math.max(0, Math.min(1.5, Number.isFinite(levels[i]) ? levels[i] : 1));
       voice.gain.setTargetAtTime(level(0), ctx.currentTime, 0.04);
       rest.set([level(1), level(1), level(2), level(3)]);
+      top = Math.max(0.05, level(0), level(1), level(2), level(3));
+      const key = levels.join();
+      if (key !== last) whole = kept = frames = 0;
+      last = key;
       net.want(!isFlat(levels));
     };
     return { output, set, separator: net };
@@ -470,7 +544,7 @@
         graphs.forEach(tune);
         broadcast();
         const mixing = !isFlat(settings.mix);
-        if (mixing !== this.mixing) brain.want((this.mixing = mixing));
+        brain.want(mixing);
       },
       track(uri) {
         if (uri === playing) return;
