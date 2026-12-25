@@ -1,0 +1,33 @@
+export global Theme {
+    in-out property <color> base: #08080c;
+    in-out property <color> surface: #131318;
+    in-out property <color> surface-raised: #202028;
+    in-out property <color> surface-high: #2c2c36;
+    in-out property <color> tile: #ffffff1a;
+    in-out property <color> tile-hover: #ffffff33;
+    in-out property <color> hover: #ffffff12;
+    in-out property <color> press: #ffffff1f;
+    in-out property <color> text: #ffffff;
+    in-out property <color> text-dim: #b3b3b3;
+    in-out property <color> text-faint: #727272;
+    in-out property <color> accent: #a99bff;
+    in-out property <color> accent-hover: #bfb5ff;
+    in-out property <color> danger: #e81123;
+    in-out property <color> track: #4d4d4d;
+    in-out property <length> radius: 16px;
+    in-out property <bool> ambient: true;
+    out property <color> glass: root.ambient ? root.surface.transparentize(0.38) : root.surface;
+    out property <length> gap: 8px;
+    out property <duration> fast: 120ms;
+    out property <duration> medium: 220ms;
+}
+
+export global Fmt {
+    public pure function time(ms: float) -> string {
+        return "\{floor(ms / 60000)}:\{mod(floor(ms / 1000), 60) < 10 ? "0" : ""}\{mod(floor(ms / 1000), 60)}";
+    }
+
+    public pure function count(n: int) -> string {
+        return n >= 1000000 ? "\{floor(n / 100000) / 10}M" : n >= 1000 ? "\{floor(n / 100) / 10}K" : "\{n}";
+    }
+}

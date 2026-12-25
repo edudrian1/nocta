@@ -1,0 +1,134 @@
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "icons.slint";
+import { Slider, Scroller, Chip } from "components.slint";
+import { PanelHeader } from "panels.slint";
+import { Prefs } from "store.slint";
+
+component Mode inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <[float]> mix;
+    property <bool> active: Prefs.mix-voice == root.mix[0] && Prefs.mix-instruments == root.mix[1] && Prefs.mix-bass == root.mix[2] && Prefs.mix-percussion == root.mix[3];
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: 76px;
+    border-radius: 14px;
+    background: root.active ? Theme.accent : ta.has-hover ? Theme.tile-hover : Theme.tile;
+    transform-scale: ta.pressed ? 0.96 : 1;
+    animate background { duration: Theme.fast; }
+    animate transform-scale { duration: 120ms; easing: ease-out; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Prefs.set-mix(root.mix[0], root.mix[1], root.mix[2], root.mix[3]); }
+    }
+
+    Icon {
+        x: 14px;
+        y: 14px;
+        d: root.icon;
+        size: 20px;
+        color: root.active ? Theme.base : Theme.text;
+    }
+
+    Text {
+        x: 14px;
+        y: 44px;
+        width: root.width - 20px;
+        text: root.text;
+        color: root.active ? Theme.base : Theme.text;
+        font-size: 14px;
+        font-weight: 700;
+        overflow: elide;
+    }
+}
+
+component Fader inherits VerticalLayout {
+    in property <string> text;
+    in property <float> value;
+    callback moved(float);
+    spacing: 8px;
+
+    HorizontalLayout {
+        Text { horizontal-stretch: 1; text: root.text; color: Theme.text; font-size: 14px; font-weight: 600; }
+        Text { text: "\{round(root.value * 100)} %"; color: Theme.text-dim; font-size: 13px; }
+    }
+
+    Slider {
+        live: true;
+        value: root.value;
+        changed(v) => { root.moved(v); }
+        committed(v) => { root.moved(v); }
+    }
+}
+
+export component MixPanel inherits Rectangle {
+    background: Theme.glass;
+    border-radius: Theme.radius;
+    clip: true;
+
+    VerticalLayout {
+        PanelHeader { title: "Mezcla"; }
+
+        Scroller {
+            vertical-stretch: 1;
+            content-height: body.preferred-height;
+
+            body := VerticalLayout {
+                width: parent.width;
+                padding: 16px;
+                padding-top: 4px;
+                spacing: 24px;
+
+                VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Mode { text: "Normal"; icon: Icons.note; mix: [1, 1, 1, 1]; }
+                        Mode { text: "Solo voz"; icon: Icons.lyrics; mix: [1, 0, 0, 0]; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Mode { text: "Karaoke"; icon: Icons.friends; mix: [0, 1, 1, 1]; }
+                        Mode { text: "Instrumentos"; icon: Icons.album; mix: [0, 1, 0, 0]; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Mode { text: "Bajo"; icon: Icons.speaker-box; mix: [0, 0, 1, 0]; }
+                        Mode { text: "Percusión"; icon: Icons.sliders; mix: [0, 0, 0.6, 1]; }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 10px;
+                    Text { text: "Más bajos siempre"; color: Theme.text; font-size: 14px; font-weight: 700; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        for choice in [{ label: "No", db: 0 }, { label: "Suave", db: 4 }, { label: "Fuerte", db: 7 }, { label: "Máximo", db: 11 }]: Chip {
+                            text: choice.label;
+                            active: Prefs.bass-boost == choice.db;
+                            clicked => { Prefs.bass-boost = choice.db; Prefs.audio-changed(); }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 20px;
+                    Fader { text: "Voz"; value: Prefs.mix-voice; moved(v) => { Prefs.mix-voice = v; Prefs.audio-changed(); } }
+                    Fader { text: "Instrumentos"; value: Prefs.mix-instruments; moved(v) => { Prefs.mix-instruments = v; Prefs.audio-changed(); } }
+                    Fader { text: "Bajo"; value: Prefs.mix-bass; moved(v) => { Prefs.mix-bass = v; Prefs.audio-changed(); } }
+                    Fader { text: "Percusión y brillo"; value: Prefs.mix-percussion; moved(v) => { Prefs.mix-percussion = v; Prefs.audio-changed(); } }
+                }
+
+                Text {
+                    text: "Es un filtro en directo: aísla mejor unas canciones que otras y puede dejar restos. Solo actúa cuando la música suena en este PC.";
+                    color: Theme.text-dim;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

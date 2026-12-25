@@ -1,0 +1,19 @@
+name: Crear instalador
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --workspace
+      - run: choco install innosetup -y --no-progress
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\nocta.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoctaSetup
+          path: dist/NoctaSetup.exe
