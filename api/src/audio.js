@@ -91,13 +91,12 @@
     g.filters.forEach((f, i) => f.gain.setTargetAtTime(settings.eq ? Math.max(-12, Math.min(12, settings.bands[i] || 0)) : 0, now, 0.03));
     const norm = settings.normalize ? Math.pow(10, Math.max(-12, Math.min(12, trackGain)) / 20) : 1;
     const bass = Math.max(0, Math.min(15, Number(settings.bass) || 0));
-    g.bass.gain.setTargetAtTime(bass, now, 0.05);
     const boost = Math.max(1, Math.min(3, Number(settings.boost) || 1));
-    // The browser adds 1.65 dB on its own when this limiter is on; take it back so modes sound equally loud.
-    const guard = settings.level !== "loud" && boost === 1 && (bass > 0 || !isFlat(settings.mix));
-    // Leave some headroom for the boost; the limiter below catches the rest.
-    g.gain.gain.setTargetAtTime(levelGain(settings.level) * norm * boost * Math.pow(10, (-0.3 * bass - (guard ? 1.65 : 0)) / 20), now, 0.05);
-    const limit = settings.level === "loud" || boost > 1 || guard;
+    const loudness = levelGain(settings.level) * norm * boost;
+    g.gain.gain.setTargetAtTime(loudness, now, 0.05);
+    // The extra bass runs beside the song with its own limiter: however much there is, the voice stays put.
+    g.bass.gain.setTargetAtTime(loudness * (Math.pow(10, bass / 20) - 1), now, 0.05);
+    const limit = settings.level === "loud" || boost > 1;
     g.limiter.threshold.setValueAtTime(limit ? -3 : 0, now);
     g.limiter.ratio.setValueAtTime(limit ? 12 : 1, now);
     g.mono.channelCount = settings.mono ? 1 : 2;
@@ -159,8 +158,7 @@
         mixing = on;
         const retry = on && state === "failed" && Date.now() - failedAt > 3000;
         if (!worker && (state === "" || retry)) load();
-        if (!on) tell("");
-        else if (state !== "ready") tell(state === "failed" ? "filter" : "loading");
+        if (on && state !== "ready") tell(state === "failed" ? "filter" : "loading");
       },
       feed(sink, id, left, right) {
         if (!worker || state !== "ready") return;
@@ -179,12 +177,16 @@
   const drop = id => (isTop ? brain.drop(id) : remote({ drop: id }));
   const separators = new Map();
 
-  // Streams an element through the network and plays the two stems back, about a second later.
-  // It always remembers the last seconds, so turning a mode on has music to work with at once.
+  // Everything heard goes through here, read from a memory of the last seconds. The network needs
+  // about a second of music in advance, so on Normal the reading point slips back a little at a time,
+  // repeating tiny stretches where the wave matches itself. By then every mode, Normal included,
+  // plays from the same point and switching between them never moves the song.
+  let ended = { at: -1e9, lag: 0 };
   const separator = (ctx, input, el) => {
-    const SIZE = 4096, MARGIN = 2 * SIZE, LAG = 6144, WINDOW = 1024 * 255; // LAG and WINDOW match separator.js
-    const tap = ctx.createScriptProcessor(SIZE, 2, 4);
-    const output = ctx.createChannelSplitter(4);
+    const SIZE = 4096, FADE = 1024, LATE = 6144, WINDOW = 1024 * 255; // LATE and WINDOW match separator.js
+    const ROOM = BLOCK + LATE + 4 * SIZE;
+    const tap = ctx.createScriptProcessor(SIZE, 2, 6);
+    const output = ctx.createChannelSplitter(6);
     const pair = (a, b) => {
       const merge = ctx.createChannelMerger(2);
       output.connect(merge, a, 0);
@@ -192,127 +194,210 @@
       return merge;
     };
     const past = [new Float32Array(WINDOW), new Float32Array(WINDOW)];
-    let wanted = false, able = false, linked = false, known = 0;
-    let id = "", block = null, filled = 0, queue = [], offset = 0, cushion = MARGIN, waiting = MARGIN, fed = 0, played = 0, misses = [];
-    let route = "live", starved = false;
-    let onRoute = () => {}, onLevel = () => {};
-    // live: untouched path. hold: silent until the stems of a new song or position arrive. stems: separated.
-    const setRoute = next => {
-      if (route === next) return;
-      route = next;
-      onRoute(next);
-      if (!wanted || !able) return;
-      const on = next === "stems";
-      const delay = on ? Math.round(((fed + filled - played + LAG) / RATE) * 1000) : 0;
-      if (isTop) brain.tell(on ? "ai" : "loading", delay);
-      else remote({ tell: on ? "ai" : "loading", delay });
+    let wanted = false, able = false;
+    let head = 0, lag = 0, spare = 0, spliced = 0;
+    let id = "", block = null, filled = 0, next = 0, stems = [];
+    let onStems = false, misses = [], told = "", onLevel = () => {};
+    let only = "", used = "", had = false, covered = false, onCover = () => {};
+
+    const report = () => {
+      const engine = !wanted || !able ? "" : onStems ? "ai" : "loading";
+      const delay = Math.round(lag / RATE * 1000);
+      const now = `${engine} ${Math.round(delay / 100)}`;
+      // A failed network is announced by the page that runs it.
+      if (now === told || (wanted && !able)) return;
+      told = now;
+      if (isTop) brain.tell(engine, delay);
+      else remote({ tell: engine || "normal", delay });
     };
-    const clear = () => {
+    const quit = () => {
       if (id) {
         separators.delete(id);
         drop(id);
       }
       id = "";
       block = null;
-      filled = fed = played = offset = 0;
-      queue = [];
-      waiting = cushion;
+      filled = 0;
+      stems = [];
+      misses = [];
     };
+    // Another song or another position. The memory is silent, so any delay is heard as a short wait.
     const jump = () => {
-      clear();
-      past.forEach(p => p.fill(0));
-      known = 0;
-      setRoute(wanted && able ? "hold" : "live");
+      const follows = performance.now() - ended.at < 1500;
+      quit();
+      if (!follows) past.forEach(p => p.fill(0));
+      if (!follows) {
+        head = 0;
+        lag = wanted && able ? ROOM + spare : 0;
+      }
+      onStems = false;
     };
-    const receive = stems => queue.push(stems);
+    const receive = data => {
+      stems.push({ from: next, data });
+      next += BLOCK;
+    };
     const send = (left, right) => {
       if (!id) {
         id = Math.random().toString(36).slice(2) + Date.now();
         separators.set(id, receive);
+        next = head - BLOCK - LATE;
       }
       feed(id, left, right, receive);
-      fed += BLOCK;
     };
+    // Copies SIZE samples starting at a point of the song.
+    const readPast = (from, into) => {
+      const at = WINDOW - (head - from);
+      past.forEach((p, c) => into[c].set(p.subarray(at, at + SIZE)));
+    };
+    const readStems = (from, into) => {
+      let done = 0;
+      while (done < SIZE) {
+        const b = stems.find(b => from + done >= b.from && from + done < b.from + BLOCK);
+        if (!b) return false;
+        const at = from + done - b.from, n = Math.min(SIZE - done, BLOCK - at);
+        const pick = (c, part) => into[c].set(b.data[part].subarray(at, at + n), done);
+        for (const c of [0, 1]) {
+          pick(c, used === "voice" ? 2 + c : c);
+          if (used === "music") pick(2 + c, 4 + c);
+        }
+        done += n;
+      }
+      if (used !== "music") {
+        const at = WINDOW - (head - from);
+        for (const c of [0, 1]) for (let i = 0; i < SIZE; i++) into[2 + c][i] = past[c][at + i] - (used === "voice" ? 0 : into[c][i]);
+      }
+      return true;
+    };
+    const make = n => Array.from({ length: n }, () => new Float32Array(SIZE));
+    const one = make(6), two = make(6);
+    const render = (from, into) => {
+      into.forEach(o => o.fill(0));
+      if (wanted && able && readStems(from, into.slice(2))) return true;
+      readPast(from, into);
+      return false;
+    };
+    // The step back, 15 to 50 ms, after which the music looks most like it does now.
+    const match = from => {
+      const at = WINDOW - (head - from), N = 256, HOP = 4;
+      const wave = k => past[0][k] + past[1][k];
+      let best = 0, step = 0, energy = 0;
+      for (let i = 0; i < N; i++) energy += wave(at + i * HOP) ** 2;
+      if (energy < 1e-4) return { best: 1, step: 2048 };
+      const score = d => {
+        let cross = 0, own = 1e-9;
+        for (let i = 0; i < N; i++) {
+          const b = wave(at - d + i * HOP);
+          cross += wave(at + i * HOP) * b;
+          own += b * b;
+        }
+        return cross / Math.sqrt(energy * own);
+      };
+      const look = (a, b, by) => {
+        for (let d = a; d <= b; d += by) {
+          const s = score(d);
+          if (s > best) { best = s; step = d; }
+        }
+      };
+      look(662, 2205, 4);
+      look(step - 3, step + 3, 1);
+      return { best, step };
+    };
+
     tap.onaudioprocess = e => {
-      const outs = [0, 1, 2, 3].map(c => e.outputBuffer.getChannelData(c));
-      outs.forEach(o => o.fill(0));
-      if (el.paused && !el.ended) return;
+      const outs = [0, 1, 2, 3, 4, 5].map(c => e.outputBuffer.getChannelData(c));
+      if (el.paused && !el.ended) return outs.forEach(o => o.fill(0));
       const ins = [0, 1].map(c => e.inputBuffer.getChannelData(c));
+      if (!head && !lag && performance.now() - ended.at < 1500) lag = ended.lag; // The last song is still finishing.
       past.forEach((p, c) => {
         p.copyWithin(0, SIZE);
         p.set(ins[c], WINDOW - SIZE);
       });
-      known += SIZE;
-      if (!wanted || !able) return;
-      if (!id) {
-        if (known < BLOCK) return;
-        send(past[0].slice(), past[1].slice());
-      } else {
-        if (!block) block = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
-        block.forEach((b, c) => b.set(ins[c], filled));
-        filled += SIZE;
-        if (filled === BLOCK) {
-          filled = 0;
-          send(block[0], block[1]);
-          block = null;
-        }
-      }
-      if (!queue.length) {
-        // A gap grows the cushion. Only many in a row mean the graphics card can't keep up.
-        if (route === "stems" && !starved) {
-          const now = ctx.currentTime;
-          misses = misses.filter(at => now - at < 20).concat(now);
-          cushion = Math.min(cushion + 2 * SIZE, BLOCK);
-          if (misses.length >= 6) return isTop ? brain.failed() : remote({ failed: true });
-        }
-        starved = true;
-        waiting = cushion;
-        return;
-      }
-      if (waiting > 0) {
-        waiting -= SIZE;
-        return;
-      }
-      starved = false;
-      outs.forEach((o, c) => o.set(queue[0][c].subarray(offset, offset + SIZE)));
-      onLevel(outs);
-      offset += SIZE;
-      played += SIZE;
-      if (offset >= BLOCK) {
-        queue.shift();
-        offset = 0;
-      }
-      setRoute("stems");
-    };
-    const refresh = () => {
-      if (linked !== able) {
-        linked = able;
-        if (able) {
-          input.connect(tap);
-          tap.connect(output);
+      head += SIZE;
+
+      const on = wanted && able;
+      if (!on && id) quit();
+      if (on) {
+        if (!id) {
+          if (head >= BLOCK) send(past[0].slice(), past[1].slice());
         } else {
-          input.disconnect(tap);
-          tap.disconnect(output);
-          known = 0;
+          if (!block) block = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
+          block.forEach((b, c) => b.set(ins[c], filled));
+          filled += SIZE;
+          if (filled === BLOCK) {
+            filled = 0;
+            send(block[0], block[1]);
+            block = null;
+          }
         }
       }
-      if (!wanted || !able) {
-        clear();
-        setRoute("live");
+
+      const from = head - SIZE - lag;
+      stems = stems.filter(b => b.from + BLOCK > from - SIZE);
+      let back = 0;
+      const room = ROOM + spare;
+      if (able && lag < room) {
+        if (on) back = room - lag;
+        else if (head > WINDOW / 4 && head - spliced > RATE * 0.7) {
+          const m = match(from);
+          if (m.best > (head - spliced > RATE * 3 ? 0.8 : 0.93)) back = Math.min(m.step, room - lag);
+        }
       }
+      const was = onStems;
+      const before = used;
+      const turned = only !== used;
+      used = only;
+      onStems = render(from - back, two);
+      if (back > 0 || was !== onStems || (turned && onStems)) {
+        used = before;
+        // Same point through the old route, or the old point: either way, fade across.
+        if (was && !readStems(from, one.slice(2))) readPast(from, one);
+        else {
+          one.forEach((o, c) => (was ? c < 2 : true) && o.fill(0));
+          if (!was) readPast(from, one);
+        }
+        for (let c = 0; c < 6; c++) for (let i = 0; i < FADE; i++) two[c][i] = one[c][i] + (two[c][i] - one[c][i]) * (i / FADE);
+        used = only;
+      }
+      if (back) {
+        lag += back;
+        spliced = head;
+      }
+      if (on && was && !onStems) {
+        // Late once: the plain filter covers it and the margin grows. Late all the time: give up.
+        const now = ctx.currentTime;
+        misses = misses.filter(at => now - at < 20).concat(now);
+        spare = Math.min(spare + 2 * SIZE, BLOCK);
+        if (misses.length >= 6) isTop ? brain.failed() : remote({ failed: true });
+      }
+      outs.forEach((o, c) => o.set(two[c]));
+      had = on && (had || onStems);
+      if (covered !== (on && !had)) {
+        // Energies of the first separated second: the song, its voice and the rest.
+        const sum = list => list.reduce((t, d) => t + d.reduce((e, x) => e + x * x, 0), 0);
+        const b = stems.find(b => b.data);
+        covered = !covered;
+        onCover(covered, !covered && had && b ? [sum([0, 1].map(c => past[c].subarray(WINDOW - (head - b.from), WINDOW - (head - b.from) + BLOCK))), sum(b.data.slice(0, 2)), sum(b.data.slice(4, 6))] : null);
+      }
+      let energy = 0;
+      const start = WINDOW - (head - (head - SIZE - lag));
+      for (const p of past) for (let i = 0; i < SIZE; i++) energy += p[start + i] ** 2;
+      onLevel(energy);
+      report();
     };
+    input.connect(tap);
+    tap.connect(output);
+
+    el.addEventListener("ended", () => (ended = { at: performance.now(), lag }));
     el.addEventListener("seeking", jump);
-    el.addEventListener("loadstart", () => {
-      misses = [];
-      if (!el.ended) jump();
-    });
+    el.addEventListener("loadstart", jump);
     return {
-      voice: pair(0, 1),
-      rest: pair(2, 3),
-      want(on) { if (wanted !== on) { wanted = on; refresh(); } },
-      available(on) { if (able !== on) { able = on; refresh(); } },
-      routed(f) { onRoute = f; },
+      plain: pair(0, 1),
+      voice: pair(2, 3),
+      rest: pair(4, 5),
+      want(on, side) { wanted = on; only = side; },
+      available(on) { able = on; },
       metered(f) { onLevel = f; },
+      covering(f) { onCover = f; },
     };
   };
 
@@ -384,8 +469,8 @@
   };
 
   const separated = (ctx, input, el) => {
-    const plain = mixer(ctx, input);
     const net = separator(ctx, input, el);
+    const plain = mixer(ctx, net.plain);
     const gain = (value, from, to) => {
       const n = ctx.createGain();
       n.gain.value = value;
@@ -394,12 +479,8 @@
       return n;
     };
     const output = ctx.createGain();
-    const live = gain(1, plain.output, output);
-    const late = ctx.createGain();
-    late.gain.value = 0;
-    late.connect(output);
-    const bus = ctx.createGain();
-    const makeup = gain(1, bus, late);
+    const bus = gain(1, plain.output);
+    const makeup = gain(1, bus, output);
     const voice = gain(1, net.voice, bus);
     const rest = mixer(ctx, net.rest);
     rest.output.connect(bus);
@@ -413,36 +494,52 @@
       return a;
     });
     const wave = new Float32Array(4096);
-    let whole = 0, kept = 0, frames = 0, top = 1, last = "";
-    net.metered(([vl, vr, rl, rr]) => {
-      let before = 0, after = 0;
-      for (let i = 0; i < vl.length; i++) before += (vl[i] + rl[i]) ** 2 + (vr[i] + rr[i]) ** 2;
+    let wish = [1, 1, 1, 1], untouched = false;
+    const known = new Map();
+    let whole = 0, kept = 0, frames = 0, top = 1, last = "", flat = true;
+    net.metered(before => {
+      let after = 0;
       for (const m of meters) {
         m.getFloatTimeDomainData(wave);
         for (const x of wave) after += x * x;
       }
+      if (flat || untouched) return;
       before *= top * top;
       // Silences, such as the pauses between verses, say nothing about loudness.
       if (after < before * 0.01 || before < 1e-3) return;
       const keep = Math.min(++frames, 60);
       whole += (before - whole) / keep;
       kept += (after - kept) / keep;
-      if (frames > 2) makeup.gain.setTargetAtTime(Math.max(1, Math.min(2.8, Math.sqrt(whole / kept))), ctx.currentTime, 0.25);
+      if (frames < 2) return;
+      const lift = Math.max(1, Math.min(2.8, Math.sqrt(whole / kept)));
+      known.set(last, lift);
+      makeup.gain.setTargetAtTime(lift, ctx.currentTime, frames < 12 ? 0.05 : 0.25);
     });
-    net.routed(route => {
-      live.gain.setTargetAtTime(route === "live" ? 1 : 0, ctx.currentTime, 0.03);
-      late.gain.setTargetAtTime(route === "stems" ? 1 : 0, ctx.currentTime, 0.03);
+    net.covering((on, energy) => {
+      plain.set((untouched = on) ? [1, 1, 1, 1] : wish);
+      if (!energy) return;
+      whole = kept = frames = 0;
+      const [all, sung, played] = energy;
+      const left = wish[0] ** 2 * sung + Math.max(wish[1], wish[2], wish[3]) ** 2 * played;
+      const lift = known.get(last) || Math.max(1, Math.min(2.8, Math.sqrt((all * top * top) / Math.max(left, 1e-9))));
+      makeup.gain.setTargetAtTime(sung + played > all * 0.01 ? lift : 1, ctx.currentTime, 0.01);
     });
     const set = levels => {
-      plain.set(levels);
+      wish = levels;
+      plain.set(untouched ? [1, 1, 1, 1] : levels);
       const level = i => Math.max(0, Math.min(1.5, Number.isFinite(levels[i]) ? levels[i] : 1));
       voice.gain.setTargetAtTime(level(0), ctx.currentTime, 0.04);
       rest.set([level(1), level(1), level(2), level(3)]);
       top = Math.max(0.05, level(0), level(1), level(2), level(3));
       const key = levels.join();
-      if (key !== last) whole = kept = frames = 0;
+      flat = isFlat(levels);
+      if (key !== last) {
+        whole = kept = frames = 0;
+        // Start from what this mode needed the last time.
+        makeup.gain.setTargetAtTime(flat || !known.has(key) ? 1 : known.get(key), ctx.currentTime, 0.02);
+      }
       last = key;
-      net.want(!isFlat(levels));
+      net.want(!flat, level(0) < 0.01 ? "music" : Math.max(level(1), level(2), level(3)) < 0.01 ? "voice" : "");
     };
     return { output, set, separator: net };
   };
@@ -478,10 +575,27 @@
         f.gain.value = 0;
         return f;
       });
-      const bass = ctx.createBiquadFilter();
-      bass.type = "lowshelf";
-      bass.frequency.value = 110;
+      const lows = ctx.createBiquadFilter();
+      lows.type = "lowpass";
+      lows.frequency.value = 110;
+      const bass = ctx.createGain();
       bass.gain.value = 0;
+      const bassLimiter = ctx.createDynamicsCompressor();
+      bassLimiter.threshold.value = -9;
+      bassLimiter.knee.value = 0;
+      bassLimiter.ratio.value = 12;
+      bassLimiter.attack.value = 0.003;
+      bassLimiter.release.value = 0.12;
+      // Rounds off only the peaks that would not fit, instead of turning everything down.
+      const REACH = 6;
+      const shrink = ctx.createGain();
+      shrink.gain.value = 1 / REACH;
+      const soft = ctx.createWaveShaper();
+      soft.curve = Float32Array.from({ length: 24577 }, (_, i) => {
+        const x = (i / 12288 - 1) * REACH, a = Math.abs(x);
+        return a < 0.8 ? x : Math.sign(x) * (0.8 + 0.2 * Math.tanh((a - 0.8) / 0.2));
+      });
+      soft.oversample = "2x";
       const gain = ctx.createGain();
       const fader = ctx.createGain();
       const limiter = ctx.createDynamicsCompressor();
@@ -491,7 +605,9 @@
       const mix = separated(ctx, source, el);
       let node = mix.output.connect(mono);
       for (const f of filters) node = node.connect(f);
-      node.connect(bass).connect(gain).connect(limiter).connect(fader).connect(ctx.destination);
+      node.connect(gain).connect(limiter).connect(shrink);
+      node.connect(lows).connect(bass).connect(bassLimiter).connect(shrink);
+      shrink.connect(soft).connect(fader).connect(ctx.destination);
       el.addEventListener("timeupdate", () => {
         const fade = Math.max(0, Math.min(12, Number(settings.fade) || 0));
         if (!fade || !isFinite(el.duration) || el.duration < fade * 3) {
@@ -534,7 +650,7 @@
       if (m.hello) brain.announce();
       else if (m.drop) brain.drop(m.drop);
       else if (m.failed) brain.failed();
-      else if (m.tell) brain.tell(m.tell, m.delay);
+      else if (m.tell) brain.tell(m.tell === "normal" ? "" : m.tell, m.delay);
       else if (m.left) brain.feed(e.source, m.id, m.left, m.right);
     });
     window.rustifyAudio = {

@@ -9,6 +9,7 @@ pub struct Settings {
     pub open_on_play: bool,
     pub show_friends: bool,
     pub ambient: bool,
+    pub home: crate::home::Layout,
     pub bass_boost: f32,
     pub volume_boost: f32,
     pub mix: [f32; 4],
@@ -37,6 +38,7 @@ impl Default for Settings {
             open_on_play: true,
             show_friends: true,
             ambient: true,
+            home: Default::default(),
             bass_boost: 9.0,
             volume_boost: 1.0,
             mix: [1.0; 4],
@@ -134,6 +136,7 @@ pub fn load(app: &App) {
     prefs.set_open_on_play(settings.open_on_play);
     prefs.set_show_friends(settings.show_friends);
     app.global::<Theme>().set_ambient(settings.ambient);
+    crate::home::load(app, settings.home.clone());
     let [voice, instruments, bass, percussion] = settings.mix.map(|v| v.clamp(0.0, 1.5));
     prefs.set_mix_voice(voice);
     prefs.set_mix_instruments(instruments);
@@ -186,6 +189,7 @@ fn current(app: &App) -> Settings {
         open_on_play: prefs.get_open_on_play(),
         show_friends: prefs.get_show_friends(),
         ambient: app.global::<Theme>().get_ambient(),
+        home: crate::home::layout(),
         minimize_on_close: false,
         on_close: prefs.get_on_close().to_string(),
         start_with_windows: prefs.get_start_with_windows(),

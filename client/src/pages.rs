@@ -283,8 +283,7 @@ pub fn set_collection(app: &App, route: &Route, c: &Collection) -> Vec<String> {
     store.set_collection_more(SectionData {
         eyebrow: "".into(),
         title: more_title.into(),
-        items: ModelRc::from(Rc::new(VecModel::from(more))),
-    });
+        items: ModelRc::from(Rc::new(VecModel::from(more))), hidden: false });
     store.set_collection_footer(ModelRc::from(Rc::new(VecModel::from(
         c.footer.iter().map(|f| slint::SharedString::from(f.as_str())).collect::<Vec<_>>(),
     ))));
@@ -472,7 +471,7 @@ pub fn set_artist(app: &App, route: &Route, a: &ArtistPage) -> Vec<String> {
         let cards: Vec<CardData> = items.iter().map(|c| card_data(c, &mut keys)).collect();
         let model = Rc::new(VecModel::from(cards));
         rows.push(model.clone());
-        shelves.push(SectionData { eyebrow: "".into(), title: title.into(), items: ModelRc::from(model) });
+        shelves.push(SectionData { eyebrow: "".into(), title: title.into(), items: ModelRc::from(model), hidden: false });
     }
 
     PAGES.with(|p| {

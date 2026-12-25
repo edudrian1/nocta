@@ -26,6 +26,7 @@ pub struct Models {
     library_all: RefCell<Vec<CardData>>,
     library: Rc<VecModel<CardData>>,
     shortcuts: Rc<VecModel<CardData>>,
+    picks: RefCell<Vec<CardData>>,
     sections: Rc<VecModel<SectionData>>,
     sections_all: RefCell<Vec<(String, SectionData)>>,
     rows: RefCell<Vec<Rc<VecModel<CardData>>>>,
@@ -42,6 +43,7 @@ thread_local! {
         library_all: RefCell::new(Vec::new()),
         library: Rc::new(VecModel::default()),
         shortcuts: Rc::new(VecModel::default()),
+        picks: RefCell::new(Vec::new()),
         sections: Rc::new(VecModel::default()),
         sections_all: RefCell::new(Vec::new()),
         rows: RefCell::new(Vec::new()),
@@ -111,6 +113,9 @@ pub fn set_library(app: &App, items: &[Card]) -> Vec<String> {
     let mut wanted = Vec::new();
     let cards: Vec<CardData> = items.iter().map(|c| card(c, ROW_PX, &mut wanted)).collect();
     MODELS.with(|m| *m.library_all.borrow_mut() = cards);
+    if crate::home::layout().quick.is_some() {
+        arrange_home(app);
+    }
     filter_library(app, &app.global::<Store>().get_library_filter());
     let player = app.global::<Player>();
     if player.get_context_title().is_empty()
@@ -162,8 +167,32 @@ pub fn filter_home(app: &App, filter: &str) {
             .filter(|(kind, _)| if wanted.is_empty() { kind != "audiobook" } else { kind == wanted })
             .map(|(_, s)| s.clone())
             .collect();
-        m.sections.set_vec(shown);
+        m.sections.set_vec(crate::home::arrange(shown, store.get_home_editing()));
     });
+}
+
+/// Puts the shortcuts and sections on Home the way the user arranged them.
+pub fn arrange_home(app: &App) {
+    let store = app.global::<Store>();
+    MODELS.with(|m| {
+        let library = m.library_all.borrow();
+        let mut shown = crate::home::quick(&m.picks.borrow(), &library);
+        for c in &mut shown {
+            if is_cached(&c.image_url) {
+                c.art = cached(&c.image_url);
+            }
+        }
+        if store.get_home_editing() {
+            crate::home::set_choices(app, &library, &shown);
+        }
+        m.shortcuts.set_vec(shown);
+    });
+    filter_home(app, &store.get_home_filter());
+}
+
+/// The addresses of the shortcuts and the titles of the sections on Home now.
+pub fn home_shown() -> (Vec<String>, Vec<String>) {
+    MODELS.with(|m| (m.shortcuts.iter().map(|c| c.uri.to_string()).collect(), m.sections.iter().map(|s| s.title.to_string()).collect()))
 }
 
 pub fn library_card(id: &str) -> Option<CardData> {
@@ -224,9 +253,7 @@ pub fn set_home(app: &App, home: &Home) -> Vec<String> {
     }
 
     MODELS.with(|m| {
-        m.shortcuts.set_vec(
-            home.shortcuts.iter().map(|c| card(c, ROW_PX, &mut wanted)).collect::<Vec<_>>(),
-        );
+        *m.picks.borrow_mut() = home.shortcuts.iter().map(|c| card(c, ROW_PX, &mut wanted)).collect();
 
         let mut rows = Vec::new();
         let sections: Vec<(String, SectionData)> = home
@@ -241,6 +268,7 @@ pub fn set_home(app: &App, home: &Home) -> Vec<String> {
                     eyebrow: s.eyebrow.clone().unwrap_or_default().into(),
                     title: s.title.as_str().into(),
                     items: ModelRc::from(row),
+                    hidden: false,
                 };
                 (s.kind.clone(), data)
             })
@@ -248,7 +276,7 @@ pub fn set_home(app: &App, home: &Home) -> Vec<String> {
         *m.rows.borrow_mut() = rows;
         *m.sections_all.borrow_mut() = sections;
     });
-    filter_home(app, &store.get_home_filter());
+    arrange_home(app);
 
     store.set_loading(false);
     wanted

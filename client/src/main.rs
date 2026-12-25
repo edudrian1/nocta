@@ -6,6 +6,7 @@ mod bindings;
 mod config;
 mod ctx;
 mod find;
+mod home;
 mod images;
 mod items;
 mod local;
@@ -66,6 +67,7 @@ fn main() -> anyhow::Result<()> {
     podcast::install(&app);
     find::install(&app);
     news::install(&app);
+    home::install(&app);
     prefs::load(&app);
     let recent_keys = search::install(&app);
     bindings::bind(&app, &ctx);

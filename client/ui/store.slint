@@ -13,6 +13,7 @@ export struct SectionData {
     eyebrow: string,
     title: string,
     items: [CardData],
+    hidden: bool,
 }
 
 export struct ArtistData {
@@ -191,6 +192,12 @@ export global Store {
     in property <ArtistData> artist;
     in-out property <string> library-filter;
     in-out property <string> home-filter: "all";
+    in-out property <bool> home-editing;
+    in property <string> home-size: "m";
+    in property <bool> home-hero: true;
+    in property <bool> home-shortcuts: true;
+    in property <[CardData]> home-choices;
+    callback home-edit(string, string);
     in property <string> page: "home";
     in property <bool> can-back;
     in property <bool> can-forward;

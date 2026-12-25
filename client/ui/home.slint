@@ -107,6 +107,127 @@ component HomeChips inherits HorizontalLayout {
         active: Store.home-filter == chip.key;
         clicked => { Store.filter-home(Store.home-filter == chip.key ? "all" : chip.key); }
     }
+
+    Rectangle { width: 8px; }
+
+    Chip {
+        text: Store.home-editing ? "Listo" : "Personalizar";
+        active: Store.home-editing;
+        clicked => { Store.home-edit("edit", ""); }
+    }
+}
+
+component RoundButton inherits Rectangle {
+    in property <string> icon;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: ta.has-hover ? Theme.accent : Theme.tile-hover;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Icon { d: root.icon; size: 14px; weight: 2px; color: ta.has-hover ? Theme.base : Theme.text; }
+}
+
+// A shortcut or a library item while Home is being arranged.
+component EditTile inherits Rectangle {
+    in property <CardData> data;
+    in property <bool> adding;
+    height: 48px;
+    border-radius: 10px;
+    background: Theme.tile;
+    clip: true;
+
+    Artwork { x: 0; width: 48px; height: 48px; card: root.data; round: false; corner: 0px; }
+
+    Text {
+        x: 58px;
+        width: root.width - 66px - buttons.preferred-width;
+        height: 100%;
+        vertical-alignment: center;
+        text: root.data.title;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 700;
+        overflow: elide;
+    }
+
+    buttons := HorizontalLayout {
+        x: root.width - self.preferred-width - 8px;
+        y: 10px;
+        height: 28px;
+        spacing: 4px;
+        if !root.adding: RoundButton { icon: Icons.back; clicked => { Store.home-edit("left", root.data.uri); } }
+        if !root.adding: RoundButton { icon: Icons.forward; clicked => { Store.home-edit("right", root.data.uri); } }
+        if !root.adding: RoundButton { icon: Icons.close; clicked => { Store.home-edit("remove", root.data.uri); } }
+        if root.adding: RoundButton { icon: Icons.plus; clicked => { Store.home-edit("add", root.data.uri); } }
+    }
+}
+
+component EditGrid inherits Rectangle {
+    in property <[CardData]> items;
+    in property <bool> adding;
+    property <int> cols: max(1, floor(root.width / 260px));
+    property <length> tile-width: (root.width - (cols - 1) * 8px) / cols;
+    height: max(0px, ceil(items.length / cols) * 56px - 8px);
+
+    for item[i] in root.items: EditTile {
+        x: mod(i, root.cols) * (root.tile-width + 8px);
+        y: floor(i / root.cols) * 56px;
+        width: root.tile-width;
+        data: item;
+        adding: root.adding;
+    }
+}
+
+component HomeEditor inherits Rectangle {
+    property <bool> adding;
+    border-radius: Theme.radius;
+    background: Theme.tile;
+    height: body.preferred-height;
+
+    body := VerticalLayout {
+        padding: 20px;
+        spacing: 16px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text { vertical-alignment: center; text: "Tarjetas"; color: Theme.text-dim; font-size: 14px; }
+            for size in [{ key: "s", label: "Pequeñas" }, { key: "m", label: "Medianas" }, { key: "l", label: "Grandes" }]: Chip {
+                text: size.label;
+                active: Store.home-size == size.key;
+                clicked => { Store.home-edit("size", size.key); }
+            }
+            Rectangle { width: 12px; }
+            Text { vertical-alignment: center; text: "Mostrar"; color: Theme.text-dim; font-size: 14px; }
+            Chip { text: "Accesos"; active: Store.home-shortcuts; clicked => { Store.home-edit("shortcuts", ""); } }
+            Chip { text: "Novedades"; active: Store.home-hero; clicked => { Store.home-edit("hero", ""); } }
+            Rectangle { horizontal-stretch: 1; }
+            Chip { text: "Restablecer"; clicked => { Store.home-edit("reset", ""); } }
+        }
+
+        if Store.home-shortcuts: EditGrid { items: Store.shortcuts; }
+
+        if Store.home-shortcuts: HorizontalLayout {
+            alignment: start;
+            Chip { text: root.adding ? "Cerrar lista" : "Añadir acceso"; active: root.adding; clicked => { root.adding = !root.adding; } }
+        }
+
+        if Store.home-shortcuts && root.adding: EditGrid { items: Store.home-choices; adding: true; }
+    }
+}
+
+component SectionTools inherits HorizontalLayout {
+    in property <SectionData> section;
+    height: 32px;
+    padding-left: 12px;
+    spacing: 6px;
+    alignment: start;
+    RoundButton { y: 2px; icon: Icons.chevron-up; clicked => { Store.home-edit("up", root.section.title); } }
+    RoundButton { y: 2px; icon: Icons.chevron-down; clicked => { Store.home-edit("down", root.section.title); } }
+    Chip { text: root.section.hidden ? "Mostrar" : "Ocultar"; active: root.section.hidden; clicked => { Store.home-edit("section", root.section.title); } }
 }
 
 component ShortcutGrid inherits Rectangle {
@@ -175,7 +296,7 @@ export component Shelf inherits VerticalLayout {
     }
 
     cards := Rectangle {
-        property <int> cols: max(2, floor(self.width / 180px));
+        property <int> cols: max(2, floor(self.width / (root.from-search || Store.home-size == "m" ? 180px : Store.home-size == "s" ? 140px : 250px)));
         property <length> card-width: self.width / cols;
 
         height: card-width - 24px + 96px;
@@ -325,12 +446,14 @@ export component HomePage inherits Rectangle {
             padding-bottom: 32px;
             spacing: 24px;
 
-            if Store.has-hero && (Store.home-filter == "all" || Store.home-filter == "music"): Hero {
+            if Store.has-hero && Store.home-hero && (Store.home-filter == "all" || Store.home-filter == "music"): Hero {
                 opacity: Store.hero.art.width > 0 ? 1 : 0;
                 animate opacity { duration: 400ms; easing: ease-out; }
             }
 
             chips := HomeChips { }
+
+            if Store.home-editing: HomeEditor { }
 
             for section in Plugins.home-sections: Rectangle {
                 border-radius: Theme.radius;
@@ -436,14 +559,19 @@ export component HomePage inherits Rectangle {
                 }
             }
 
-            if Store.home-filter == "all" || Store.home-filter == "music": ShortcutGrid {
+            if Store.home-shortcuts && !Store.home-editing && (Store.home-filter == "all" || Store.home-filter == "music"): ShortcutGrid {
                 items: Store.shortcuts;
                 opacity: Store.shortcuts.length > 0 ? 1 : 0;
                 animate opacity { duration: 360ms; easing: ease-out; }
             }
 
-            for section in Store.sections: Bleed {
-                Shelf { section: section; }
+            for section in Store.sections: VerticalLayout {
+                spacing: 8px;
+                if Store.home-editing: SectionTools { section: section; }
+                Bleed {
+                    opacity: section.hidden ? 0.35 : 1;
+                    Shelf { section: section; }
+                }
             }
 
             if !Store.loading && Store.sections.length == 0 && Store.home-filter != "all": VerticalLayout {

@@ -187,6 +187,7 @@ fn sections_model(sections: &[Section], keys: &mut Vec<String>) -> (Vec<SectionD
                 eyebrow: s.eyebrow.clone().unwrap_or_default().into(),
                 title: s.title.as_str().into(),
                 items: ModelRc::from(model),
+                hidden: false,
             }
         })
         .collect();

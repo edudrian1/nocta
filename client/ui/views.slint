@@ -119,6 +119,10 @@ export component FullscreenView inherits Rectangle {
     property <length> stage-height: root.height - root.bar - 16px;
     property <length> art: max(160px, min(min(root.stage-height - 200px, root.width * 0.5), 640px));
     property <bool> lyrics: Shell.fullscreen-lyrics && Player.has-track;
+    // Panels are see-through here, so the lyrics move aside for them.
+    property <bool> panel: Shell.right-panel == "mix" || Shell.right-panel == "queue" || Shell.right-panel == "devices";
+    property <length> aside: root.panel && root.split ? 384px : 0px;
+    animate aside { duration: 240ms; easing: ease-out; }
     property <bool> split: root.lyrics && root.width >= 1080px;
     property <length> cover-size: root.split ? min(root.width * 0.32, root.stage-height * 0.62) : root.art;
     property <color> tint: root.lyrics && Panels.lyrics-state == "ready" ? Panels.lyrics-color.mix(#000000, 0.55) : Player.art-color;
@@ -220,19 +224,8 @@ export component FullscreenView inherits Rectangle {
             if root.lyrics: FullscreenLyrics {
                 x: root.split ? root.width * 0.45 : 0px;
                 y: 64px;
-                width: root.split ? parent.width - self.x : parent.width;
+                width: root.split ? parent.width - self.x - root.aside : parent.width;
                 height: parent.height - 64px;
-            }
-
-            Text {
-                x: 22px;
-                y: 22px;
-                width: parent.width - 260px;
-                text: Player.context-title != "" ? Player.context-title : Player.title;
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 700;
-                overflow: elide;
             }
 
             HorizontalLayout {
@@ -285,16 +278,19 @@ export component FullscreenView inherits Rectangle {
             }
         }
 
-        if Shell.right-panel == "mix" || Shell.right-panel == "queue" || Shell.right-panel == "devices": Rectangle {
+        if root.panel: Rectangle {
             x: root.width - self.width - 24px;
             y: 72px;
             width: 360px;
             height: min(660px, root.stage-height - 80px);
             border-radius: Theme.radius;
-            background: #0c0c12f0;
-            if Shell.right-panel == "mix": MixPanel { }
-            if Shell.right-panel == "queue": QueuePanel { }
-            if Shell.right-panel == "devices": DevicesPanel { }
+            background: Player.art-color.mix(#000000, 0.45).transparentize(0.45);
+            border-width: 1px;
+            border-color: #ffffff1f;
+            animate background { duration: 600ms; }
+            if Shell.right-panel == "mix": MixPanel { background: transparent; }
+            if Shell.right-panel == "queue": QueuePanel { background: transparent; }
+            if Shell.right-panel == "devices": DevicesPanel { background: transparent; }
         }
 
         PlayerBar {

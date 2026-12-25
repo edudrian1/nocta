@@ -97,7 +97,7 @@ export component MixPanel inherits Rectangle {
                 }
 
                 Text {
-                    text: Prefs.mix-engine == "ai" ? "IA activa: separa la voz en tu tarjeta gráfica. La música va más o menos un segundo por detrás."
+                    text: Prefs.mix-engine == "ai" ? "IA activa: separa la voz en tu tarjeta gráfica."
                         : Prefs.mix-engine == "loading" ? "Preparando la IA… Mientras tanto suena un filtro básico."
                         : Prefs.mix-engine == "filter" ? "La IA se ha parado (\{Prefs.mix-reason}) y suena un filtro básico. Vuelve a pulsar el modo para reintentarlo."
                         : "Al elegir un modo, una IA separa la voz de los instrumentos. Solo actúa cuando la música suena en este PC.";

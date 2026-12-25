@@ -1,5 +1,6 @@
 // Splits music into voice and everything else with a neural network on the graphics card.
-// Protocol: {load} -> {ready|failed}; {id, left, right} -> {id, stems: [vL, vR, rL, rR]}; {drop: id}
+// Protocol: {load} -> {ready|failed}; {drop: id}; {id, left, right} -> {id, stems}, where stems are three
+// stereo pairs: the voice, the voice alone with less music in it, and the music with less voice in it.
 importScripts("/webplayer/ort.webgpu.min.js");
 
 const HOP = 1024, FRAMES = 256, N = 4096, BINS = 2048;
@@ -126,6 +127,28 @@ async function load(provider) {
   return ms;
 }
 
+// Wherever one side is louder at some pitch and moment, take the other side down there.
+const CLEAN = 2;
+const alone = new Float32Array(4 * BINS * FRAMES), music = new Float32Array(4 * BINS * FRAMES);
+function clean(voice, from, count) {
+  const P = BINS * FRAMES;
+  const first = Math.max(0, Math.floor((from - N / 2) / HOP)), last = Math.min(FRAMES - 1, Math.ceil((from + count + N / 2) / HOP));
+  for (const c of [0, 2 * P]) {
+    for (let k = 0; k < BINS; k++) {
+      for (let t = first; t <= last; t++) {
+        const a = c + k * FRAMES + t, b = a + P;
+        const vr = voice[a], vi = voice[b], mr = spectrum[a] - vr, mi = spectrum[b] - vi;
+        const v = vr * vr + vi * vi, m = mr * mr + mi * mi;
+        const keepVoice = v / (v + CLEAN * m + 1e-9), keepMusic = m / (m + CLEAN * v + 1e-9);
+        alone[a] = vr * keepVoice;
+        alone[b] = vi * keepVoice;
+        music[a] = mr * keepMusic;
+        music[b] = mi * keepMusic;
+      }
+    }
+  }
+}
+
 const streams = new Map();
 
 async function separate({ id, left, right }) {
@@ -145,20 +168,16 @@ async function separate({ id, left, right }) {
   }
   // Fades live between blocks, so the output runs AHEAD + FADE behind the input.
   const from = WINDOW - BLOCK - AHEAD - FADE, count = BLOCK + FADE;
-  const voice = synthesise(await infer(s.left, s.right), from, count);
-  const stems = [0, 1, 2, 3].map(() => new Float32Array(BLOCK));
-  for (let c = 0; c < 2; c++) {
-    const whole = c ? s.right : s.left, v = voice[c];
-    for (let i = 0; i < BLOCK; i++) {
-      if (i < FADE) {
-        const w = i / FADE;
-        v[i] = v[i] * w + (s.tail ? s.tail[c][i] : v[i]) * (1 - w);
-      }
-      stems[c][i] = v[i];
-      stems[2 + c][i] = whole[from + i] - v[i];
-    }
+  const voice = await infer(s.left, s.right);
+  clean(voice, from, count);
+  const parts = [voice, alone, music].flatMap(spec => synthesise(spec, from, count));
+  if (s.tail) {
+    parts.forEach((p, c) => {
+      for (let i = 0; i < FADE; i++) p[i] = s.tail[c][i] + (p[i] - s.tail[c][i]) * (i / FADE);
+    });
   }
-  s.tail = voice.map(v => v.slice(BLOCK));
+  s.tail = parts.map(p => p.slice(BLOCK));
+  const stems = parts.map(p => p.slice(0, BLOCK));
   return stems;
 }
 
