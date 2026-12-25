@@ -123,7 +123,10 @@ export component MixPanel inherits Rectangle {
                 }
 
                 Text {
-                    text: "Es un filtro en directo: aísla mejor unas canciones que otras y puede dejar restos. Solo actúa cuando la música suena en este PC.";
+                    text: Prefs.mix-engine == "ai" ? "IA activa: separa la voz en tu tarjeta gráfica. La música va un poco más de un segundo por detrás."
+                        : Prefs.mix-engine == "loading" ? "Preparando la IA… Mientras tanto suena un filtro básico."
+                        : Prefs.mix-engine == "filter" ? "La IA no funciona en este PC, así que se usa un filtro básico que puede dejar restos."
+                        : "Al elegir un modo, una IA separa la voz de los instrumentos. Solo actúa cuando la música suena en este PC.";
                     color: Theme.text-dim;
                     font-size: 12px;
                     wrap: word-wrap;

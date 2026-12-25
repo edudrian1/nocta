@@ -101,7 +101,180 @@
     g.mono.channelCountMode = settings.mono ? "explicit" : "max";
   };
 
-  // Live mixer. Lead vocals usually sit in the center of a stereo mix, so mid/side plus a
+  // Neural separation. The worker lives in the top page; Spotify's frame reaches it with messages.
+  const BLOCK = 32768;
+  const RATE = 44100;
+  const isFlat = levels => [0, 1, 2, 3].every(i => Math.abs((levels && Number.isFinite(levels[i]) ? levels[i] : 1) - 1) < 0.01);
+  const brain = (() => {
+    const sinks = new Map();
+    let worker = null, state = "", idle = 0;
+    const tell = (engine, delay) => window.ipc && window.ipc.postMessage(JSON.stringify({ type: "mix", engine, delay: delay || 0 }));
+    const receive = (id, stems) => {
+      const sink = sinks.get(id);
+      if (typeof sink === "function") sink(stems);
+      else if (sink) try { sink.postMessage({ rustifyStems: { id, stems } }, SDK, stems.map(s => s.buffer)); } catch (e) {}
+    };
+    const setState = next => {
+      state = next;
+      if (next !== "ready") tell(next === "loading" ? "loading" : next === "failed" ? "filter" : "");
+      announce();
+    };
+    const announce = () => {
+      graphs.forEach(g => g.separator && g.separator.available(state === "ready"));
+      for (const frame of document.querySelectorAll("iframe")) {
+        try { frame.contentWindow.postMessage({ rustifyBrain: state }, SDK); } catch (e) {}
+      }
+    };
+    const stop = () => {
+      if (worker) worker.terminate();
+      worker = null;
+      if (state !== "failed") state = "";
+    };
+    return {
+      announce,
+      tell,
+      // Loaded on first use, unloaded after a minute back on Normal: idle costs nothing.
+      want(on) {
+        clearTimeout(idle);
+        if (!on) {
+          tell("");
+          idle = setTimeout(stop, 60000);
+          return;
+        }
+        if (state === "failed") return tell("filter");
+        if (worker) return announce();
+        setState("loading");
+        worker = new Worker("/webplayer/separator.js");
+        worker.onmessage = ({ data }) => {
+          if (data.ready) return setState("ready");
+          if (data.stems) return receive(data.id, data.stems);
+          stop();
+          setState("failed");
+        };
+        worker.onerror = () => { stop(); setState("failed"); };
+        worker.postMessage({ load: "webgpu" });
+      },
+      feed(sink, id, left, right) {
+        if (!worker || state !== "ready") return;
+        sinks.set(id, sink);
+        worker.postMessage({ id, left, right }, [left.buffer, right.buffer]);
+      },
+      drop(id) {
+        sinks.delete(id);
+        if (worker) worker.postMessage({ drop: id });
+      },
+      failed() { stop(); setState("failed"); },
+    };
+  })();
+  const remote = message => window.parent.postMessage({ rustifyBrain: message }, "*");
+  const feed = (id, left, right, sink) => (isTop ? brain.feed(sink, id, left, right) : window.parent.postMessage({ rustifyBrain: { id, left, right } }, "*", [left.buffer, right.buffer]));
+  const drop = id => (isTop ? brain.drop(id) : remote({ drop: id }));
+  const separators = new Map();
+
+  // Streams an element through the network and plays the two stems back, a little over a second later.
+  const separator = (ctx, input, el) => {
+    const SIZE = 4096, MARGIN = 2 * SIZE, LAG = 6144; // LAG: AHEAD + FADE in separator.js
+    const tap = ctx.createScriptProcessor(SIZE, 2, 4);
+    const output = ctx.createChannelSplitter(4);
+    const pair = (a, b) => {
+      const merge = ctx.createChannelMerger(2);
+      output.connect(merge, a, 0);
+      output.connect(merge, b, 1);
+      return merge;
+    };
+    let wanted = false, able = false, linked = false;
+    let id = "", block = null, filled = 0, queue = [], offset = 0, waiting = MARGIN, fed = 0, played = 0, running = false, misses = 0;
+    let onRunning = () => {};
+    const setRunning = on => {
+      if (running === on) return;
+      running = on;
+      onRunning(on);
+      const delay = on ? Math.round(((fed + filled - played + LAG) / RATE) * 1000) : 0;
+      if (isTop) brain.tell(on ? "ai" : "loading", delay);
+      else remote({ tell: on ? "ai" : "loading", delay });
+    };
+    const reset = () => {
+      if (id) {
+        separators.delete(id);
+        drop(id);
+      }
+      id = "";
+      block = null;
+      filled = fed = played = offset = 0;
+      queue = [];
+      waiting = MARGIN;
+      if (wanted && able) setRunning(false);
+      else if (running) { running = false; onRunning(false); }
+    };
+    const receive = stems => queue.push(stems);
+    tap.onaudioprocess = e => {
+      const outs = [0, 1, 2, 3].map(c => e.outputBuffer.getChannelData(c));
+      outs.forEach(o => o.fill(0));
+      if (!wanted || !able || (el.paused && !el.ended)) return;
+      if (!id) {
+        id = Math.random().toString(36).slice(2) + Date.now();
+        separators.set(id, receive);
+      }
+      if (!block) block = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
+      block[0].set(e.inputBuffer.getChannelData(0), filled);
+      block[1].set(e.inputBuffer.getChannelData(1), filled);
+      filled += SIZE;
+      if (filled === BLOCK) {
+        feed(id, block[0], block[1], receive);
+        fed += BLOCK;
+        block = null;
+        filled = 0;
+      }
+      if (!queue.length) {
+        // Four gaps in one song means this graphics card can't keep up.
+        if (running && ++misses >= 4) return isTop ? brain.failed() : remote({ failed: true });
+        waiting = MARGIN;
+        return;
+      }
+      if (waiting > 0) {
+        waiting -= SIZE;
+        return;
+      }
+      outs.forEach((o, c) => o.set(queue[0][c].subarray(offset, offset + SIZE)));
+      offset += SIZE;
+      played += SIZE;
+      if (offset >= BLOCK) {
+        queue.shift();
+        offset = 0;
+      }
+      setRunning(true);
+    };
+    const link = on => {
+      if (linked === on) return;
+      linked = on;
+      if (on) {
+        input.connect(tap);
+        tap.connect(output);
+      } else {
+        input.disconnect(tap);
+        tap.disconnect(output);
+      }
+    };
+    const refresh = () => {
+      const on = wanted && able;
+      link(on);
+      if (!on) reset();
+    };
+    el.addEventListener("seeking", reset);
+    el.addEventListener("loadstart", () => {
+      misses = 0;
+      if (!el.ended) reset();
+    });
+    return {
+      voice: pair(0, 1),
+      rest: pair(2, 3),
+      want(on) { if (wanted !== on) { wanted = on; refresh(); } },
+      available(on) { if (able !== on) { able = on; refresh(); } },
+      running(f) { onRunning = f; },
+    };
+  };
+
+  // Fallback while the network loads or when the graphics card can't run it. Lead vocals usually sit in the center of a stereo mix, so mid/side plus a
   // crossover gives four faders: voice (center mids), instruments (sides), bass and percussion.
   const LOW = 170;
   const HIGH = 6000;
@@ -168,6 +341,38 @@
     return { output: node(1, dry, wet), set };
   };
 
+  const separated = (ctx, input, el) => {
+    const plain = mixer(ctx, input);
+    const net = separator(ctx, input, el);
+    const gain = (value, from, to) => {
+      const n = ctx.createGain();
+      n.gain.value = value;
+      from.connect(n);
+      if (to) n.connect(to);
+      return n;
+    };
+    const output = ctx.createGain();
+    const live = gain(1, plain.output, output);
+    const late = ctx.createGain();
+    late.gain.value = 0;
+    late.connect(output);
+    const voice = gain(1, net.voice, late);
+    const rest = mixer(ctx, net.rest);
+    rest.output.connect(late);
+    net.running(on => {
+      live.gain.setTargetAtTime(on ? 0 : 1, ctx.currentTime, 0.03);
+      late.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.03);
+    });
+    const set = levels => {
+      plain.set(levels);
+      const level = i => Math.max(0, Math.min(1.5, Number.isFinite(levels[i]) ? levels[i] : 1));
+      voice.gain.setTargetAtTime(level(0), ctx.currentTime, 0.04);
+      rest.set([level(1), level(1), level(2), level(3)]);
+      net.want(!isFlat(levels));
+    };
+    return { output, set, separator: net };
+  };
+
   const adopt = gain => {
     if (typeof gain !== "number" || gain === trackGain) return;
     trackGain = gain;
@@ -187,7 +392,7 @@
       setTimeout(() => adopt(trackGains.get(currentTrack)), 400);
     });
     try {
-      const ctx = new AudioContext({ latencyHint: "playback" });
+      const ctx = new AudioContext({ latencyHint: "playback", sampleRate: RATE });
       const source = ctx.createMediaElementSource(el);
       const mono = ctx.createGain();
       mono.channelInterpretation = "speakers";
@@ -209,7 +414,7 @@
       limiter.knee.value = 0;
       limiter.attack.value = 0.003;
       limiter.release.value = 0.15;
-      const mix = mixer(ctx, source);
+      const mix = separated(ctx, source, el);
       let node = mix.output.connect(mono);
       for (const f of filters) node = node.connect(f);
       node.connect(bass).connect(gain).connect(limiter).connect(fader).connect(ctx.destination);
@@ -223,8 +428,10 @@
         const level = Math.min(1, el.currentTime / Math.min(2, fade), left / fade);
         fader.gain.setTargetAtTime(Math.max(0, level), ctx.currentTime, 0.08);
       });
-      const g = { ctx, bass, filters, gain, limiter, mono, mix: mix.set };
+      const g = { ctx, bass, filters, gain, limiter, mono, mix: mix.set, separator: mix.separator };
       graphs.push(g);
+      if (isTop) brain.announce();
+      else remote({ hello: true });
       if (!isTop && typeof fetchedGain === "number") trackGain = fetchedGain;
       tune(g);
       el.addEventListener("play", () => ctx.state !== "running" && ctx.resume());
@@ -246,7 +453,15 @@
       if (playing) post({ rustifyTrack: playing });
     };
     window.addEventListener("message", e => {
-      if (e.origin === SDK && e.data && e.data.rustifyAudioHello) broadcast();
+      if (e.origin !== SDK || !e.data) return;
+      if (e.data.rustifyAudioHello) broadcast();
+      const m = e.data.rustifyBrain;
+      if (!m) return;
+      if (m.hello) brain.announce();
+      else if (m.drop) brain.drop(m.drop);
+      else if (m.failed) brain.failed();
+      else if (m.tell) brain.tell(m.tell, m.delay);
+      else if (m.left) brain.feed(e.source, m.id, m.left, m.right);
     });
     window.rustifyAudio = {
       apply(next) {
@@ -254,6 +469,8 @@
         settings = Object.assign(settings, next);
         graphs.forEach(tune);
         broadcast();
+        const mixing = !isFlat(settings.mix);
+        if (mixing !== this.mixing) brain.want((this.mixing = mixing));
       },
       track(uri) {
         if (uri === playing) return;
@@ -267,6 +484,11 @@
       if (e.data.rustifyAudio) {
         settings = Object.assign(settings, e.data.rustifyAudio);
         graphs.forEach(tune);
+      }
+      if (e.data.rustifyBrain !== undefined) graphs.forEach(g => g.separator.available(e.data.rustifyBrain === "ready"));
+      if (e.data.rustifyStems) {
+        const sink = separators.get(e.data.rustifyStems.id);
+        if (sink) sink(e.data.rustifyStems.stems);
       }
       if (typeof e.data.rustifyTrack === "string") follow(e.data.rustifyTrack);
     });

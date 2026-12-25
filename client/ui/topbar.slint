@@ -216,6 +216,28 @@ export component TopBar inherits Rectangle {
         alignment: end;
         spacing: 4px;
 
+        if Store.update-version != "": Rectangle {
+            y: 16px;
+            width: update-text.preferred-width + 28px;
+            height: 32px;
+            border-radius: 16px;
+            background: update-ta.has-hover ? Theme.accent-hover : Theme.accent;
+            animate background { duration: Theme.fast; }
+
+            update-ta := TouchArea {
+                enabled: Store.update-progress < 0;
+                mouse-cursor: pointer;
+                clicked => { Store.update(); }
+            }
+
+            update-text := Text {
+                text: Store.update-progress < 0 ? "Actualizar" : Store.update-progress < 100 ? "Descargando \{Store.update-progress} %" : "Instalando…";
+                color: Theme.base;
+                font-size: 13px;
+                font-weight: 700;
+            }
+        }
+
         if root.width >= 960px && Plugins.system: IconButton {
             y: 16px;
             icon: Icons.puzzle;

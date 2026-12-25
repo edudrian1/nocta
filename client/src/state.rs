@@ -353,10 +353,11 @@ pub fn apply_player(app: &App, state: &models::PlayerState) -> Option<TrackChang
     if touched.is_none_or(|t| t.elapsed().as_millis() > 1500) {
         player.set_volume(state.volume as f32 / 100.0);
     }
-    player.set_position(state.position_ms as f32);
-    MODELS.with(|m| {
-        m.position.set((state.position_ms as f32, state.is_playing.then(Instant::now)))
-    });
+    app.global::<crate::Prefs>().set_mix_engine(state.mix_engine.as_str().into());
+    // Separated music plays a little later; the lyrics and the time follow what is heard.
+    let position = state.position_ms.saturating_sub(state.mix_delay_ms) as f32;
+    player.set_position(position);
+    MODELS.with(|m| m.position.set((position, state.is_playing.then(Instant::now))));
 
     let Some(track) = &state.track else {
         player.set_has_track(false);

@@ -263,6 +263,9 @@ export global Store {
     in property <string> playing-elsewhere;
     in property <string> cache-size;
     in property <string> app-version;
+    in property <string> update-version;
+    in property <int> update-progress: -1;
+    callback update();
 
     callback login();
     callback refresh();
@@ -336,6 +339,7 @@ export global Prefs {
     in-out property <string> quality: "very_high";
     in-out property <bool> normalize: true;
     in-out property <float> bass-boost: 7;
+    in property <string> mix-engine;
     in-out property <float> mix-voice: 1;
     in-out property <float> mix-instruments: 1;
     in-out property <float> mix-bass: 1;

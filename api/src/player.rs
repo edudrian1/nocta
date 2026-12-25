@@ -250,6 +250,8 @@ impl Engine {
         }
         let local = self.state().await;
         let state = PlayerState {
+            mix_engine: String::new(),
+            mix_delay_ms: 0,
             ready: local.ready,
             track: v.get("item").filter(|t| !t.is_null()).map(now_playing).or(local.track),
             is_playing: v.get("is_playing").and_then(Value::as_bool).unwrap_or(false),
@@ -504,6 +506,15 @@ impl Engine {
                     }
                     self.apply(&state).await;
                 }
+                "mix" => {
+                    let engine = msg.get("engine").and_then(Value::as_str).filter(|e| matches!(*e, "loading" | "ai" | "filter")).unwrap_or_default().to_owned();
+                    let delay = msg.get("delay").and_then(Value::as_u64).unwrap_or(0).min(10_000) as u32;
+                    self.update(|s| {
+                        s.mix_engine = engine;
+                        s.mix_delay_ms = delay;
+                    })
+                    .await;
+                }
                 "external" => {
                     if self.external_plugin().is_none() {
                         continue;
@@ -661,12 +672,15 @@ impl Engine {
     async fn update(&self, f: impl FnOnce(&mut PlayerState)) {
         let snapshot = {
             let mut state = self.state.write().await;
-            let before = (state.position_ms, state.is_playing, state.track.as_ref().map(|t| t.uri.clone()));
-            f(&mut state);
-            if before != (state.position_ms, state.is_playing, state.track.as_ref().map(|t| t.uri.clone()))
-                && let Ok(mut at) = self.moved_at.lock() {
-                    *at = Instant::now();
+            // Bring the position up to date first, so unrelated updates don't send an old one.
+            if let Ok(mut at) = self.moved_at.lock() {
+                if state.is_playing {
+                    let limit = state.track.as_ref().map_or(u32::MAX, |t| t.duration_ms as u32);
+                    state.position_ms = state.position_ms.saturating_add(at.elapsed().as_millis() as u32).min(limit);
                 }
+                *at = Instant::now();
+            }
+            f(&mut state);
             state.clone()
         };
         if self.remote.read().await.is_none() {

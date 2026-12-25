@@ -23,6 +23,7 @@ mod plugins;
 mod search;
 mod state;
 mod tray;
+mod update;
 mod window;
 
 use config::Config;
@@ -70,6 +71,7 @@ fn main() -> anyhow::Result<()> {
     bindings::bind(&app, &ctx);
     plugins::install(&app, &ctx);
     local::install(&app, &ctx);
+    update::install(&app, &ctx);
     ctx.load_images(recent_keys);
     if ready {
         ctx.spawn(ctx.clone().boot());

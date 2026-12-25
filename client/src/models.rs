@@ -89,6 +89,10 @@ pub struct PlayerState {
     pub repeat: String,
     pub volume: u8,
     #[serde(default)]
+    pub mix_engine: String,
+    #[serde(default)]
+    pub mix_delay_ms: u32,
+    #[serde(default)]
     pub context: Option<String>,
     #[serde(default)]
     pub plugin_audio: Option<PluginAudio>,

@@ -11,7 +11,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Path, State, WebSocketUpgrade, ws::Message},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -332,6 +332,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/player/audio", post(player_audio))
         .route("/events", get(events))
         .route("/webplayer", get(webplayer_page))
+        .route("/webplayer/{file}", get(webplayer_file))
         .route("/search", get(search))
         .route("/browse", get(browse))
         .route("/category/{key}", get(category))
@@ -1293,6 +1294,25 @@ async fn save_to_library(State(st): Shared, Json(b): Json<SaveBody>) -> ApiResul
 
 async fn webplayer_page() -> axum::response::Html<&'static str> {
     axum::response::Html(crate::webplayer::PAGE)
+}
+
+/// The voice separation files, installed next to the program.
+async fn webplayer_file(axum::extract::Path(file): axum::extract::Path<String>) -> Response {
+    let kind = match file.as_str() {
+        "separator.js" => return ([(header::CONTENT_TYPE, "text/javascript")], include_str!("separator.js")).into_response(),
+        "ort.webgpu.min.js" | "ort-wasm-simd-threaded.asyncify.mjs" => "text/javascript",
+        "ort-wasm-simd-threaded.asyncify.wasm" => "application/wasm",
+        "voz.onnx" => "application/octet-stream",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("ia"))).unwrap_or_default();
+    match tokio::fs::read(dir.join(&file)).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, kind)], bytes).into_response(),
+        Err(e) => {
+            tracing::warn!("{file}: {e}");
+            StatusCode::NOT_FOUND.into_response()
+        }
+    }
 }
 
 async fn player_queue(State(st): Shared, Json(b): Json<QueueBody>) -> ApiResult<Value> {
