@@ -11,6 +11,9 @@ $files = @(
 New-Item -ItemType Directory -Force "$PSScriptRoot/ia" | Out-Null
 foreach ($f in $files) {
   $path = "$PSScriptRoot/ia/$($f[0])"
-  if (-not (Test-Path $path)) { Invoke-WebRequest $f[1] -OutFile $path }
+  foreach ($try in 1..6) {
+    if (Test-Path $path) { break }
+    try { Invoke-WebRequest $f[1] -OutFile $path } catch { if ($try -eq 6) { throw }; Start-Sleep 10 }
+  }
   if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $f[2]) { Remove-Item $path; throw "$($f[0]) no coincide con el original" }
 }
