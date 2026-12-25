@@ -736,17 +736,7 @@ impl Engine {
 
     async fn radio(&self, track_uri: &str) -> Vec<String> {
         let Some(session) = self.session().await else { return Vec::new() };
-        let Ok(uri) = SpotifyUri::from_uri(track_uri) else { return Vec::new() };
-        let Ok(bytes) = session.spclient().get_radio_for_track(&uri).await else { return Vec::new() };
-        serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|v| v.get("mediaItems").and_then(Value::as_array).cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|item| item.get("uri").and_then(Value::as_str).map(str::to_owned))
-            .filter(|uri| uri != track_uri)
-            .take(50)
-            .collect()
+        crate::recommend::radio(&session, track_uri).await
     }
 
     fn external_plugin(&self) -> Option<String> {

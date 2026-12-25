@@ -47,6 +47,7 @@ pub struct AppState {
     library_turn: tokio::sync::Mutex<()>,
     refreshing: std::sync::Mutex<std::collections::HashSet<&'static str>>,
     indexed_at: RwLock<Option<Instant>>,
+    recommended: RwLock<Option<(Instant, Vec<crate::models::Section>)>>,
     pub local: Arc<crate::local::Library>,
 }
 
@@ -101,6 +102,7 @@ impl AppState {
             library_turn: tokio::sync::Mutex::new(()),
             refreshing: std::sync::Mutex::new(Default::default()),
             indexed_at: RwLock::new(None),
+            recommended: RwLock::new(None),
             local: Arc::new(crate::local::Library::load()),
         })
     }
@@ -347,6 +349,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/show/{id}", get(show))
         .route("/episodes", get(episodes))
         .route("/whats-new", get(whats_new))
+        .route("/recommended", get(recommended))
+        .route("/mix/{kind}/{id}", post(make_mix))
         .route("/playlist/{id}/edit", post(edit_playlist))
         .route("/playlist/{id}/delete", post(delete_playlist))
         .route("/library/save", post(save_to_library))
@@ -1008,6 +1012,41 @@ async fn create_playlist(State(st): Shared, Json(b): Json<CreateBody>) -> ApiRes
         collection::set_in_playlist(&st.web, session.as_ref(), &st.index, &option.id, &track, true).await?;
         option.total = 1;
     }
+    *st.library.write().await = None;
+    Ok(Json(option))
+}
+
+async fn recommended(State(st): Shared) -> ApiResult<Vec<crate::models::Section>> {
+    if let Some((at, ready)) = &*st.recommended.read().await
+        && at.elapsed() < Duration::from_secs(6 * 3600) {
+            return Ok(Json(ready.clone()));
+        }
+    let session = st.engine.session_or_wait(Duration::from_secs(30)).await.ok_or_else(|| anyhow::anyhow!("library session not ready"))?;
+    let sections = crate::recommend::sections(&st.web, &session).await;
+    if !sections.is_empty() {
+        *st.recommended.write().await = Some((Instant::now(), sections.clone()));
+    }
+    Ok(Json(sections))
+}
+
+/// A new playlist with the songs of another one and what people play next to them.
+async fn make_mix(State(st): Shared, axum::extract::Path((kind, id)): axum::extract::Path<(String, String)>) -> ApiResult<PlaylistOption> {
+    let session = st.engine.session_or_wait(Duration::from_secs(20)).await.ok_or_else(|| anyhow::anyhow!("Spotify isn't connected yet"))?;
+    let page = load_collection(&st, &kind, &id).await?;
+    let mut seen = std::collections::HashSet::new();
+    let songs: Vec<String> = page.tracks.iter().map(|t| t.uri.clone()).filter(|u| u.starts_with("spotify:track:") && seen.insert(u.clone())).collect();
+    let found = crate::recommend::like(&session, &songs).await;
+    if found.is_empty() {
+        return Err(anyhow::anyhow!("no recommendations").into());
+    }
+    let wanted = songs.len().clamp(50, 200);
+    let all: Vec<String> = songs.into_iter().chain(found.into_iter().take(wanted)).collect();
+    let me = st.me().await?;
+    let name: String = page.title.chars().take(80).collect();
+    let mut option = collection::create_playlist(&st.web, &me, &format!("{name} + recomendadas")).await?;
+    crate::recommend::fill(&st.web, &session, &option.id, &all).await?;
+    option.total = all.len() as _;
+    st.index.insert_playlist(option.clone()).await;
     *st.library.write().await = None;
     Ok(Json(option))
 }

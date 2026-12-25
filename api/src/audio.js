@@ -178,224 +178,317 @@
   const separators = new Map();
 
   // Everything heard goes through here, read from a memory of the last seconds. The network needs
-  // about a second of music in advance, so on Normal the reading point slips back a little at a time,
-  // repeating tiny stretches where the wave matches itself. By then every mode, Normal included,
-  // plays from the same point and switching between them never moves the song.
-  let ended = { at: -1e9, lag: 0 };
-  const separator = (ctx, input, el) => {
-    const SIZE = 4096, FADE = 1024, LATE = 6144, WINDOW = 1024 * 255; // LATE and WINDOW match separator.js
-    const ROOM = BLOCK + LATE + 4 * SIZE;
-    const tap = ctx.createScriptProcessor(SIZE, 2, 6);
-    const output = ctx.createChannelSplitter(6);
-    const pair = (a, b) => {
-      const merge = ctx.createChannelMerger(2);
-      output.connect(merge, a, 0);
-      output.connect(merge, b, 1);
-      return merge;
-    };
-    const past = [new Float32Array(WINDOW), new Float32Array(WINDOW)];
-    let wanted = false, able = false;
-    let head = 0, lag = 0, spare = 0, spliced = 0;
-    let id = "", block = null, filled = 0, next = 0, stems = [];
-    let onStems = false, misses = [], told = "", onLevel = () => {};
-    let only = "", used = "", had = false, covered = false, onCover = () => {};
-
-    const report = () => {
-      const engine = !wanted || !able ? "" : onStems ? "ai" : "loading";
-      const delay = Math.round(lag / RATE * 1000);
-      const now = `${engine} ${Math.round(delay / 100)}`;
-      // A failed network is announced by the page that runs it.
-      if (now === told || (wanted && !able)) return;
-      told = now;
-      if (isTop) brain.tell(engine, delay);
-      else remote({ tell: engine || "normal", delay });
-    };
-    const quit = () => {
-      if (id) {
-        separators.delete(id);
-        drop(id);
+  // about a second of music in advance, so on Normal the song is read 1% slower until it has it: too
+  // little to hear, and without a single cut. By then every mode, Normal included, plays from the same
+  // point and switching between them never moves the song.
+  // It runs on the browser's audio thread: a busy page or a heavy full screen can't make it stutter.
+  const READER = `const TAPS = 32, PHASES = 1024;
+  const SINC = Array.from({ length: PHASES }, (_, p) => {
+    const taps = Float32Array.from({ length: TAPS }, (_, k) => {
+      const x = k - TAPS / 2 + 1 - p / PHASES, w = 0.5 + 0.5 * Math.cos((Math.PI * x) / (TAPS / 2));
+      return Math.abs(x) >= TAPS / 2 ? 0 : (x ? Math.sin(Math.PI * x) / (Math.PI * x) : 1) * w;
+    });
+    const sum = taps.reduce((a, b) => a + b);
+    return taps.map(t => t / sum);
+  });
+  registerProcessor("nocta-reader", class extends AudioWorkletProcessor {
+    constructor() {
+      super();
+      this.wanted = this.able = this.paused = false;
+      this.only = this.used = "";
+      this.L = new Float32Array(RING);
+      this.R = new Float32Array(RING);
+      this.one = this.make(6);
+      this.two = this.make(6);
+      this.at = 0;
+      this.spare = this.energy = 0;
+      this.stream = 0;
+      this.clear(0);
+      this.port.onmessage = ({ data }) => this.receive(data);
+    }
+    make(n) { return Array.from({ length: n }, () => new Float32Array(SIZE)); }
+    clear(lag) {
+      this.L.fill(0);
+      this.R.fill(0);
+      this.head = RING;
+      this.known = 0;
+      this.lag = lag;
+      this.slow = 0;
+      this.onStems = false;
+      this.quit();
+    }
+    quit() {
+      if (this.live) this.port.postMessage({ drop: this.stream });
+      this.live = false;
+      this.stream++;
+      this.filled = 0;
+      this.stems = [];
+      this.misses = [];
+    }
+    receive(m) {
+      if (m.stems) {
+        if (m.stream !== this.stream) return;
+        this.stems.push({ from: this.next, data: m.stems });
+        this.next += BLOCK;
+        return;
       }
-      id = "";
-      block = null;
-      filled = 0;
-      stems = [];
-      misses = [];
-    };
-    // Another song or another position. The memory is silent, so any delay is heard as a short wait.
-    const jump = () => {
-      const follows = performance.now() - ended.at < 1500;
-      quit();
-      if (!follows) past.forEach(p => p.fill(0));
-      if (!follows) {
-        head = 0;
-        lag = wanted && able ? ROOM + spare : 0;
+      if (m.jump) this.clear(this.wanted && this.able ? ROOM + this.spare : m.lag || 0);
+      if ("lag" in m && !m.jump && !this.known) this.lag = m.lag;
+      if ("wanted" in m) { this.wanted = m.wanted; this.only = m.only; }
+      if ("able" in m) this.able = m.able;
+      if ("paused" in m && m.paused !== this.paused) {
+        this.paused = m.paused;
+        // The page tells of a pause a moment late: forget the silence recorded meanwhile.
+        if (m.paused) {
+          const most = this.live ? this.filled : Math.min(this.known, 8192);
+          let n = 0;
+          while (n < most && !this.L[(this.head - 1 - n) & MASK] && !this.R[(this.head - 1 - n) & MASK]) n++;
+          n -= n % SIZE;
+          this.head -= n;
+          this.known -= Math.min(n, this.known);
+          if (this.live) this.filled -= n;
+          this.lag = Math.max(0, this.lag - n);
+        }
       }
-      onStems = false;
-    };
-    const receive = data => {
-      stems.push({ from: next, data });
-      next += BLOCK;
-    };
-    const send = (left, right) => {
-      if (!id) {
-        id = Math.random().toString(36).slice(2) + Date.now();
-        separators.set(id, receive);
-        next = head - BLOCK - LATE;
+      this.tell();
+    }
+    tell() {
+      const engine = !this.wanted || !this.able ? "" : this.onStems ? "ai" : "loading";
+      if (engine === this.engine && (this.lag === this.toldLag || (this.slow && Math.abs(this.lag - this.toldLag) < 4410))) return;
+      this.engine = engine;
+      this.toldLag = this.lag;
+      this.port.postMessage({ engine, lag: Math.ceil(this.lag) });
+    }
+    copy(from, count) {
+      const l = new Float32Array(count), r = new Float32Array(count);
+      for (let i = 0; i < count; i++) {
+        l[i] = this.L[(from + i) & MASK];
+        r[i] = this.R[(from + i) & MASK];
       }
-      feed(id, left, right, receive);
-    };
-    // Copies SIZE samples starting at a point of the song.
-    const readPast = (from, into) => {
-      const at = WINDOW - (head - from);
-      past.forEach((p, c) => into[c].set(p.subarray(at, at + SIZE)));
-    };
-    const readStems = (from, into) => {
+      return [l, r];
+    }
+    readPast(from, into) {
+      for (let i = 0; i < SIZE; i++) {
+        into[0][i] = this.L[(from + i) & MASK];
+        into[1][i] = this.R[(from + i) & MASK];
+      }
+    }
+    // Voice into channels 2 and 3, the rest into 4 and 5.
+    readStems(from, into) {
+      const { used } = this;
       let done = 0;
       while (done < SIZE) {
-        const b = stems.find(b => from + done >= b.from && from + done < b.from + BLOCK);
+        const b = this.stems.find(b => from + done >= b.from && from + done < b.from + BLOCK);
         if (!b) return false;
         const at = from + done - b.from, n = Math.min(SIZE - done, BLOCK - at);
         const pick = (c, part) => into[c].set(b.data[part].subarray(at, at + n), done);
-        for (const c of [0, 1]) {
-          pick(c, used === "voice" ? 2 + c : c);
-          if (used === "music") pick(2 + c, 4 + c);
-        }
+        pick(2, used === "voice" ? 2 : 0);
+        pick(3, used === "voice" ? 3 : 1);
+        if (used === "music") { pick(4, 4); pick(5, 5); }
         done += n;
       }
       if (used !== "music") {
-        const at = WINDOW - (head - from);
-        for (const c of [0, 1]) for (let i = 0; i < SIZE; i++) into[2 + c][i] = past[c][at + i] - (used === "voice" ? 0 : into[c][i]);
+        const k = used === "voice" ? 0 : 1;
+        for (let i = 0; i < SIZE; i++) {
+          into[4][i] = this.L[(from + i) & MASK] - k * into[2][i];
+          into[5][i] = this.R[(from + i) & MASK] - k * into[3][i];
+        }
       }
       return true;
-    };
-    const make = n => Array.from({ length: n }, () => new Float32Array(SIZE));
-    const one = make(6), two = make(6);
-    const render = (from, into) => {
-      into.forEach(o => o.fill(0));
-      if (wanted && able && readStems(from, into.slice(2))) return true;
-      readPast(from, into);
+    }
+    render(from, into) {
+      for (const o of into) o.fill(0);
+      if (this.wanted && this.able && this.readStems(from, into)) return true;
+      for (const o of into) o.fill(0);
+      this.readPast(from, into);
       return false;
-    };
-    // The step back, 15 to 50 ms, after which the music looks most like it does now.
-    const match = from => {
-      const at = WINDOW - (head - from), N = 256, HOP = 4;
-      const wave = k => past[0][k] + past[1][k];
-      let best = 0, step = 0, energy = 0;
-      for (let i = 0; i < N; i++) energy += wave(at + i * HOP) ** 2;
-      if (energy < 1e-4) return { best: 1, step: 2048 };
-      const score = d => {
-        let cross = 0, own = 1e-9;
-        for (let i = 0; i < N; i++) {
-          const b = wave(at - d + i * HOP);
-          cross += wave(at + i * HOP) * b;
-          own += b * b;
+    }
+    // Reads slightly slower than recorded, between samples.
+    readSlow(into, slow) {
+      const { L, R } = this;
+      let pos = this.head - SIZE - this.lag;
+      const step = (slow - this.slow) / SIZE;
+      for (let i = 0; i < SIZE; i++) {
+        const whole = Math.floor(pos), taps = SINC[Math.floor((pos - whole) * PHASES)];
+        let l = 0, r = 0;
+        for (let k = 0; k < TAPS; k++) {
+          const at = (whole + k - TAPS / 2 + 1) & MASK;
+          l += L[at] * taps[k];
+          r += R[at] * taps[k];
         }
-        return cross / Math.sqrt(energy * own);
-      };
-      const look = (a, b, by) => {
-        for (let d = a; d <= b; d += by) {
-          const s = score(d);
-          if (s > best) { best = s; step = d; }
-        }
-      };
-      look(662, 2205, 4);
-      look(step - 3, step + 3, 1);
-      return { best, step };
-    };
-
-    tap.onaudioprocess = e => {
-      const outs = [0, 1, 2, 3, 4, 5].map(c => e.outputBuffer.getChannelData(c));
-      if (el.paused && !el.ended) return outs.forEach(o => o.fill(0));
-      const ins = [0, 1].map(c => e.inputBuffer.getChannelData(c));
-      if (!head && !lag && performance.now() - ended.at < 1500) lag = ended.lag; // The last song is still finishing.
-      past.forEach((p, c) => {
-        p.copyWithin(0, SIZE);
-        p.set(ins[c], WINDOW - SIZE);
-      });
-      head += SIZE;
-
-      const on = wanted && able;
-      if (!on && id) quit();
-      if (on) {
-        if (!id) {
-          if (head >= BLOCK) send(past[0].slice(), past[1].slice());
-        } else {
-          if (!block) block = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
-          block.forEach((b, c) => b.set(ins[c], filled));
-          filled += SIZE;
-          if (filled === BLOCK) {
-            filled = 0;
-            send(block[0], block[1]);
-            block = null;
-          }
+        into[0][i] = l;
+        into[1][i] = r;
+        this.slow += step;
+        pos += 1 - this.slow;
+      }
+      this.lag = this.head - pos;
+    }
+    next1024() {
+      const on = this.wanted && this.able;
+      if (!on && this.live) this.quit();
+      if (on && !this.live && this.known >= BLOCK) {
+        this.live = true;
+        this.filled = 0;
+        this.next = this.head - BLOCK - LATE;
+        const past = this.copy(this.head - WINDOW, WINDOW);
+        this.port.postMessage({ feed: past, stream: this.stream }, past.map(p => p.buffer));
+      } else if (this.live) {
+        this.filled += SIZE;
+        if (this.filled === BLOCK) {
+          this.filled = 0;
+          const block = this.copy(this.head - BLOCK, BLOCK);
+          this.port.postMessage({ feed: block, stream: this.stream }, block.map(p => p.buffer));
         }
       }
-
-      const from = head - SIZE - lag;
-      stems = stems.filter(b => b.from + BLOCK > from - SIZE);
-      let back = 0;
-      const room = ROOM + spare;
-      if (able && lag < room) {
-        if (on) back = room - lag;
-        else if (head > WINDOW / 4 && head - spliced > RATE * 0.7) {
-          const m = match(from);
-          if (m.best > (head - spliced > RATE * 3 ? 0.8 : 0.93)) back = Math.min(m.step, room - lag);
-        }
+      const { one, two } = this;
+      const from = this.head - SIZE - this.lag;
+      while (this.stems.length && this.stems[0].from + BLOCK <= from - SIZE) this.stems.shift();
+      const room = ROOM + this.spare;
+      if (!on && this.able && this.known > RATE * 2 && this.lag < room - TAPS) {
+        // Eases in, and out again just before getting there.
+        const slow = Math.min(0.01, this.slow + 0.0005, Math.max(0.0005, (room - this.lag) / RATE));
+        for (const o of two) o.fill(0);
+        this.readSlow(two, slow);
+        this.used = this.only;
+        this.onStems = false;
+        this.after(on, false);
+        return;
       }
-      const was = onStems;
-      const before = used;
-      const turned = only !== used;
-      used = only;
-      onStems = render(from - back, two);
-      if (back > 0 || was !== onStems || (turned && onStems)) {
-        used = before;
-        // Same point through the old route, or the old point: either way, fade across.
-        if (was && !readStems(from, one.slice(2))) readPast(from, one);
-        else {
-          one.forEach((o, c) => (was ? c < 2 : true) && o.fill(0));
-          if (!was) readPast(from, one);
+      this.slow = 0;
+      // Whole samples again from here on.
+      const back = this.lag < room && (on || this.lag >= room - TAPS) && this.able ? room - this.lag : Math.ceil(this.lag) - this.lag;
+      const was = this.onStems, before = this.used, turned = this.only !== before;
+      this.used = this.only;
+      this.onStems = this.render(from - back, two);
+      if (back || was !== this.onStems || (turned && was)) {
+        // The old point through the old route, faded into the new.
+        this.used = before;
+        for (const o of one) o.fill(0);
+        if (!was || !this.readStems(from, one)) {
+          for (const o of one) o.fill(0);
+          this.readPast(from, one);
         }
-        for (let c = 0; c < 6; c++) for (let i = 0; i < FADE; i++) two[c][i] = one[c][i] + (two[c][i] - one[c][i]) * (i / FADE);
-        used = only;
+        this.used = this.only;
+        for (let c = 0; c < 6; c++) for (let i = 0; i < SIZE; i++) two[c][i] = one[c][i] + (two[c][i] - one[c][i]) * (i / SIZE);
       }
       if (back) {
-        lag += back;
-        spliced = head;
+        this.lag = Math.round(this.lag + back);
       }
-      if (on && was && !onStems) {
+      this.after(on, was);
+    }
+    after(on, was) {
+      if (on && was && !this.onStems) {
         // Late once: the plain filter covers it and the margin grows. Late all the time: give up.
-        const now = ctx.currentTime;
-        misses = misses.filter(at => now - at < 20).concat(now);
-        spare = Math.min(spare + 2 * SIZE, BLOCK);
-        if (misses.length >= 6) isTop ? brain.failed() : remote({ failed: true });
+        this.misses = this.misses.filter(at => this.head - at < RATE * 20);
+        this.misses.push(this.head);
+        this.spare = Math.min(this.spare + 8 * 1024, BLOCK);
+        if (this.misses.length >= 6) this.port.postMessage({ failed: true });
       }
-      outs.forEach((o, c) => o.set(two[c]));
-      had = on && (had || onStems);
-      if (covered !== (on && !had)) {
+      const covered = on && !(this.had = on && (this.had || this.onStems));
+      if (covered !== !!this.covered) {
+        this.covered = covered;
+        const b = this.stems[0];
+        let energy = null;
         // Energies of the first separated second: the song, its voice and the rest.
-        const sum = list => list.reduce((t, d) => t + d.reduce((e, x) => e + x * x, 0), 0);
-        const b = stems.find(b => b.data);
-        covered = !covered;
-        onCover(covered, !covered && had && b ? [sum([0, 1].map(c => past[c].subarray(WINDOW - (head - b.from), WINDOW - (head - b.from) + BLOCK))), sum(b.data.slice(0, 2)), sum(b.data.slice(4, 6))] : null);
+        if (!covered && this.had && b) {
+          const sum = list => list.reduce((t, d) => { for (const x of d) t += x * x; return t; }, 0);
+          energy = [sum(this.copy(b.from, BLOCK)), sum(b.data.slice(0, 2)), sum(b.data.slice(4, 6))];
+        }
+        this.port.postMessage({ covered, energy });
       }
-      let energy = 0;
-      const start = WINDOW - (head - (head - SIZE - lag));
-      for (const p of past) for (let i = 0; i < SIZE; i++) energy += p[start + i] ** 2;
-      onLevel(energy);
-      report();
-    };
-    input.connect(tap);
-    tap.connect(output);
+      const at = this.head - SIZE - Math.round(this.lag);
+      for (let i = 0; i < SIZE; i++) this.energy += this.L[(at + i) & MASK] ** 2 + this.R[(at + i) & MASK] ** 2;
+      if (!((this.head / SIZE) % 4)) {
+        if (this.wanted) this.port.postMessage({ level: this.energy });
+        this.energy = 0;
+      }
+      this.tell();
+    }
+    process([input], [output]) {
+      if (this.paused) return true;
+      const l = input[0], r = input[1] || l, n = output[0].length;
+      for (let i = 0; i < n; i++) {
+        const k = (this.head + this.at + i) & MASK;
+        this.L[k] = l ? l[i] : 0;
+        this.R[k] = r ? r[i] : 0;
+      }
+      for (let c = 0; c < 6; c++) output[c].set(this.two[c].subarray(this.at, this.at + n));
+      this.at += n;
+      if (this.at === SIZE) {
+        this.at = 0;
+        this.head += SIZE;
+        this.known += SIZE;
+        this.next1024();
+      }
+      return true;
+    }
+  });`;
+  let ended = { at: -1e9, lag: 0 }, serial = 0;
+  const separator = (ctx, input, el) => {
+    const names = { SIZE: 1024, RING: 262144, MASK: 262143, WINDOW: 1024 * 255, LATE: 6144, BLOCK, RATE, ROOM: BLOCK + 6144 + 16 * 1024 }; // WINDOW and LATE match separator.js
+    const code = Object.entries(names).map(([k, v]) => `const ${k} = ${v};`).join("") + READER;
+    const pair = () => ctx.createGain();
+    const plain = pair(), voice = pair(), rest = pair();
+    // Straight through until the reader is ready, or for good if it can't be made.
+    input.connect(plain);
+    let node = null, wish = { wanted: false, only: "" }, able = false, lag = 0;
+    let onLevel = () => {}, onCover = () => {};
+    const post = m => node && node.port.postMessage(m);
+    const recent = () => performance.now() - ended.at < 1500;
+    const pause = () => post({ paused: el.paused && !el.ended });
+    const key = `${Math.random().toString(36).slice(2)}-${++serial}-`;
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    ctx.audioWorklet.addModule(url).then(() => {
+      node = new AudioWorkletNode(ctx, "nocta-reader", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [6], channelCount: 2, channelCountMode: "explicit" });
+      node.port.onmessage = ({ data: m }) => {
+        if (m.feed) {
+          const id = key + m.stream;
+          const sink = stems => post({ stems, stream: m.stream });
+          separators.set(id, sink);
+          feed(id, m.feed[0], m.feed[1], sink);
+        } else if ("drop" in m) {
+          separators.delete(key + m.drop);
+          drop(key + m.drop);
+        } else if ("engine" in m) {
+          lag = m.lag;
+          // A failed network is announced by the page that runs it.
+          if (wish.wanted && !able) return;
+          const delay = Math.round((lag / RATE) * 1000);
+          if (isTop) brain.tell(m.engine, delay);
+          else remote({ tell: m.engine || "normal", delay });
+        } else if ("level" in m) onLevel(m.level);
+        else if ("covered" in m) onCover(m.covered, m.energy);
+        else if (m.failed) isTop ? brain.failed() : remote({ failed: true });
+      };
+      const split = ctx.createChannelSplitter(6);
+      node.connect(split);
+      [plain, voice, rest].forEach((to, k) => {
+        const merge = ctx.createChannelMerger(2);
+        split.connect(merge, 2 * k, 0);
+        split.connect(merge, 2 * k + 1, 1);
+        merge.connect(to);
+      });
+      input.connect(node);
+      input.disconnect(plain);
+      post({ ...wish, able, lag: recent() ? ended.lag : 0 });
+      pause();
+    }).catch(() => (isTop ? brain.failed() : remote({ failed: true }))).finally(() => URL.revokeObjectURL(url));
 
+    // Another song or another position. The memory is silent, so any delay is heard as a short wait.
+    const jump = () => recent() || post({ jump: true });
     el.addEventListener("ended", () => (ended = { at: performance.now(), lag }));
     el.addEventListener("seeking", jump);
     el.addEventListener("loadstart", jump);
+    el.addEventListener("play", () => {
+      if (recent()) post({ lag: ended.lag });
+    });
+    for (const e of ["play", "playing", "pause", "ended"]) el.addEventListener(e, pause);
     return {
-      plain: pair(0, 1),
-      voice: pair(2, 3),
-      rest: pair(4, 5),
-      want(on, side) { wanted = on; only = side; },
-      available(on) { able = on; },
+      plain,
+      voice,
+      rest,
+      want(wanted, only) { post((wish = { wanted, only })); },
+      available(on) { post({ able: (able = on) }); },
       metered(f) { onLevel = f; },
       covering(f) { onCover = f; },
     };

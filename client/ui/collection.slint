@@ -666,16 +666,21 @@ export component CollectionPage inherits Rectangle {
                 padding-right: root.pad;
                 padding-bottom: 32px;
 
-                if root.editable: HorizontalLayout {
+                if Store.collection.kind == "playlist" || Store.collection.kind == "collection": HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
                     padding-bottom: 16px;
                     PillButton {
+                        primary: true;
+                        text: Store.mix-busy ? "Creando…" : "Crear playlist recomendada";
+                        clicked => { Store.make-mix(); }
+                    }
+                    if root.editable: PillButton {
                         icon: Icons.plus;
                         text: "Add";
                         clicked => { root.find-open = true; }
                     }
-                    PillButton {
+                    if root.editable: PillButton {
                         icon: Icons.edit;
                         text: "Name & details";
                         clicked => { Store.edit-collection(); }

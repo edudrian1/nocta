@@ -67,7 +67,7 @@ fn main() -> anyhow::Result<()> {
     podcast::install(&app);
     find::install(&app);
     news::install(&app);
-    home::install(&app);
+    home::install(&app, &ctx);
     prefs::load(&app);
     let recent_keys = search::install(&app);
     bindings::bind(&app, &ctx);
@@ -106,6 +106,16 @@ fn main() -> anyhow::Result<()> {
             prefs::persist(&app);
             window::persist(&app);
         }
+    });
+
+    // Moves the little sound bars. One slow clock for all of them costs far less than redrawing every frame.
+    let beat = Timer::default();
+    let (weak, started) = (app.as_weak(), std::time::Instant::now());
+    beat.start(TimerMode::Repeated, Duration::from_millis(33), move || {
+        if let Some(app) = weak.upgrade()
+            && app.global::<Player>().get_playing() && app.window().is_visible() && !app.window().is_minimized() {
+                app.global::<Theme>().set_beat(started.elapsed().as_millis() as f32);
+            }
     });
 
     let _tray = tray::create();

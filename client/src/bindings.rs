@@ -373,10 +373,17 @@ fn bind_items(app: &App, ctx: &Ctx) {
         }
     });
 
-    let weak = app.as_weak();
+    let (c, weak) = (ctx.clone(), app.as_weak());
+    store.on_make_mix(move || {
+        if let Some(app) = weak.upgrade() {
+            c.make_mix(&app);
+        }
+    });
+
+    let (c, weak) = (ctx.clone(), app.as_weak());
     store.on_filter_home(move |filter| {
         if let Some(app) = weak.upgrade() {
-            state::filter_home(&app, &filter);
+            c.load_images(state::filter_home(&app, &filter));
         }
     });
 

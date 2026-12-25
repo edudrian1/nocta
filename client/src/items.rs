@@ -273,6 +273,14 @@ pub fn open(app: &App, card: CardData, x: f32, y: f32) {
         list.push(MenuEntry { separator: true, ..first });
         list.extend(extra.into_iter().skip(1));
     }
+    if app.global::<Store>().get_page() == "home" && !card.uri.is_empty() {
+        let (sections, shortcut) = state::home_places(&card.uri);
+        let hides = sections.iter().map(|t| (format!("home-hide:{t}"), format!("No mostrar más en {t}")));
+        let quick = shortcut.then(|| ("home-unpin".to_owned(), "Quitar de los accesos".to_owned()));
+        for (i, (id, label)) in hides.chain(quick).enumerate() {
+            list.push(entry(&id, &label, "M6.75 6.75 L17.25 17.25 M17.25 6.75 L6.75 17.25", i == 0 && !list.is_empty()));
+        }
+    }
     if list.is_empty() {
         return;
     }
@@ -311,7 +319,12 @@ pub fn pick(app: &App, ctx: &Ctx, action: &str) {
     }
     let card = TARGET.with(|t| t.borrow().clone());
     let uri = card.uri.to_string();
+    if let Some(title) = action.strip_prefix("home-hide:") {
+        crate::home::edit(app, ctx, "card-remove", &format!("{title}\n{uri}"));
+        return;
+    }
     match action {
+        "home-unpin" => crate::home::edit(app, ctx, "remove", &uri),
         "queue" => {
             let target = if card.kind == "collection" { "collection".to_owned() } else { uri };
             let c = ctx.clone();

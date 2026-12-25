@@ -79,6 +79,11 @@ impl Api {
         Ok(self.send(|| self.http.post(&url).json(&body)).await?.json().await?)
     }
 
+    pub async fn post_slow<T: DeserializeOwned>(&self, path: &str, body: Value) -> anyhow::Result<T> {
+        let url = self.url(path);
+        Ok(self.send(|| self.http.post(&url).timeout(Duration::from_secs(120)).json(&body)).await?.json().await?)
+    }
+
     pub async fn post(&self, path: &str, body: Value) -> anyhow::Result<()> {
         let url = self.url(path);
         self.send(|| self.http.post(&url).json(&body)).await?;

@@ -180,7 +180,7 @@ async fn native_recents(api: &WebApi, session: &librespot::core::session::Sessio
     .collect()
 }
 
-async fn decorate_native(session: &librespot::core::session::Session, uri: &str) -> Option<Card> {
+pub async fn decorate_native(session: &librespot::core::session::Session, uri: &str) -> Option<Card> {
     use librespot::core::SpotifyUri;
     use librespot::metadata::{Album, Artist, Metadata, Playlist, Show};
     let parsed = SpotifyUri::from_uri(uri).ok()?;

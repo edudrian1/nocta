@@ -460,11 +460,13 @@ fn rem_op(index: usize, uri: &str) -> Vec<u8> {
     op
 }
 
-fn add_op(uri: &str) -> Vec<u8> {
-    let mut item = Vec::new();
-    field_bytes(&mut item, 1, uri.as_bytes());
+fn add_op(uris: &[String]) -> Vec<u8> {
     let mut body = Vec::new();
-    field_bytes(&mut body, 2, &item);
+    for uri in uris {
+        let mut item = Vec::new();
+        field_bytes(&mut item, 1, uri.as_bytes());
+        field_bytes(&mut body, 2, &item);
+    }
     field_varint(&mut body, 4, 1);
     let mut op = Vec::new();
     field_varint(&mut op, 1, 2);
@@ -490,6 +492,15 @@ async fn send_changes(session: &Session, path: &str, revision: &[u8], op: &[u8])
     Ok(())
 }
 
+pub async fn playlist_add(session: &Session, playlist_id: &str, uris: &[String]) -> anyhow::Result<()> {
+    use librespot::core::{SpotifyUri, spotify_id::SpotifyId};
+    use librespot::metadata::{Metadata, Playlist};
+
+    let id = SpotifyId::from_base62(playlist_id).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let list = Playlist::get(session, &SpotifyUri::Playlist { user: None, id }).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    send_changes(session, &format!("/playlist/v2/playlist/{playlist_id}/changes"), &list.revision, &add_op(uris)).await
+}
+
 pub async fn playlist_change(session: &Session, playlist_id: &str, uri: &str, add: bool) -> anyhow::Result<()> {
     use librespot::core::{SpotifyUri, spotify_id::SpotifyId};
     use librespot::metadata::{Metadata, Playlist};
@@ -497,7 +508,7 @@ pub async fn playlist_change(session: &Session, playlist_id: &str, uri: &str, ad
     let id = SpotifyId::from_base62(playlist_id).map_err(|e| anyhow::anyhow!("{e}"))?;
     let list = Playlist::get(session, &SpotifyUri::Playlist { user: None, id }).await.map_err(|e| anyhow::anyhow!("{e}"))?;
     let op = if add {
-        add_op(uri)
+        add_op(&[uri.to_owned()])
     } else {
         let index = list
             .contents

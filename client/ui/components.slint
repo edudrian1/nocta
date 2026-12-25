@@ -206,7 +206,7 @@ export component PlayFab inherits Rectangle {
 export component EqBars inherits Rectangle {
     in property <bool> playing: true;
     in property <brush> tone: Theme.accent;
-    property <float> t: root.playing ? Player.position : 0;
+    property <float> t: root.playing ? Theme.beat : 0;
 
     width: 14px;
     height: 14px;

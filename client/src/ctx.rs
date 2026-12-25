@@ -187,6 +187,13 @@ impl Ctx {
                 Some(Ok(home)) => {
                     need_home = false;
                     self.ui_then_images(move |app| state::set_home(app, &home));
+                    let ctx = self.clone();
+                    self.spawn(async move {
+                        match ctx.api.get_slow::<Vec<models::Section>>("/recommended").await {
+                            Ok(sections) => ctx.ui_then_images(move |app| state::set_recommended(app, &sections)),
+                            Err(e) => tracing::warn!("recommended: {e}"),
+                        }
+                    });
                 }
                 Some(Err(e)) => tracing::warn!("home: {e}"),
                 None => {}
@@ -352,6 +359,35 @@ impl Ctx {
                 tracing::warn!("create playlist: {e}");
             }
             ctx.load_saved(track_id);
+            ctx.reload_library().await;
+        });
+    }
+
+    /// Makes a playlist with the songs of the open one and what people play next to them.
+    pub fn make_mix(&self, app: &App) {
+        let store = app.global::<Store>();
+        if store.get_mix_busy() {
+            return;
+        }
+        store.set_mix_busy(true);
+        let open = store.get_collection();
+        let ctx = self.clone();
+        self.spawn(async move {
+            let made = ctx.api.post_slow::<models::PlaylistOption>(&format!("/mix/{}/{}", open.kind, open.id), json!({})).await;
+            let c = ctx.clone();
+            ctx.ui(move |app| {
+                app.global::<Store>().set_mix_busy(false);
+                match made {
+                    Ok(list) => {
+                        crate::menu::toast(app, "Playlist recomendada creada");
+                        c.navigate(app, Route::Collection { kind: "playlist".into(), id: list.id });
+                    }
+                    Err(e) => {
+                        tracing::warn!("mix: {e:#}");
+                        crate::menu::toast(app, "No se pudo crear la playlist recomendada. Inténtalo en un rato");
+                    }
+                }
+            });
             ctx.reload_library().await;
         });
     }

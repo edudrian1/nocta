@@ -29,6 +29,7 @@ pub struct Models {
     picks: RefCell<Vec<CardData>>,
     sections: Rc<VecModel<SectionData>>,
     sections_all: RefCell<Vec<(String, SectionData)>>,
+    recommended: RefCell<Vec<(String, SectionData)>>,
     rows: RefCell<Vec<Rc<VecModel<CardData>>>>,
     images: RefCell<HashMap<String, Image>>,
     image_order: RefCell<std::collections::VecDeque<String>>,
@@ -46,6 +47,7 @@ thread_local! {
         picks: RefCell::new(Vec::new()),
         sections: Rc::new(VecModel::default()),
         sections_all: RefCell::new(Vec::new()),
+        recommended: RefCell::new(Vec::new()),
         rows: RefCell::new(Vec::new()),
         images: RefCell::new(HashMap::new()),
         image_order: RefCell::new(std::collections::VecDeque::new()),
@@ -113,9 +115,7 @@ pub fn set_library(app: &App, items: &[Card]) -> Vec<String> {
     let mut wanted = Vec::new();
     let cards: Vec<CardData> = items.iter().map(|c| card(c, ROW_PX, &mut wanted)).collect();
     MODELS.with(|m| *m.library_all.borrow_mut() = cards);
-    if crate::home::layout().quick.is_some() {
-        arrange_home(app);
-    }
+    wanted.extend(arrange_home(app));
     filter_library(app, &app.global::<Store>().get_library_filter());
     let player = app.global::<Player>();
     if player.get_context_title().is_empty()
@@ -151,28 +151,67 @@ fn creator(card: &CardData) -> String {
     card.subtitle.split(" • ").nth(1).unwrap_or_default().to_lowercase()
 }
 
-pub fn filter_home(app: &App, filter: &str) {
+/// Shows the sections of a filter and returns the images still to load.
+pub fn filter_home(app: &App, filter: &str) -> Vec<String> {
     let store = app.global::<Store>();
     store.set_home_filter(filter.into());
+    let mut wanted = Vec::new();
     MODELS.with(|m| {
         let all = m.sections_all.borrow();
-        let wanted = match filter {
+        let recommended = m.recommended.borrow();
+        let library = m.library_all.borrow();
+        let kind = match filter {
             "music" => "music",
             "podcasts" => "podcast",
             "audiobooks" => "audiobook",
             _ => "",
         };
-        let shown: Vec<SectionData> = all
+        // Recommendations go right after what was played last.
+        let first = all.len().min(1);
+        let mut rows = Vec::new();
+        let shown: Vec<SectionData> = all[..first]
             .iter()
-            .filter(|(kind, _)| if wanted.is_empty() { kind != "audiobook" } else { kind == wanted })
-            .map(|(_, s)| s.clone())
+            .chain(recommended.iter())
+            .chain(&all[first..])
+            .filter(|(k, _)| if kind.is_empty() { k != "audiobook" } else { k == kind })
+            .map(|(_, s)| {
+                let own: Vec<CardData> = s.items.iter().collect();
+                let mut cards = crate::home::cards(&s.title, own, &library);
+                for c in &mut cards {
+                    if let Some((url, _)) = c.image_url.rsplit_once('#') {
+                        c.image_url = images::key(url, CARD_PX).into();
+                    }
+                    if is_cached(&c.image_url) {
+                        c.art = cached(&c.image_url);
+                    } else if !c.image_url.is_empty() {
+                        wanted.push(c.image_url.to_string());
+                    }
+                }
+                let row = Rc::new(VecModel::from(cards));
+                rows.push(row.clone());
+                SectionData { items: ModelRc::from(row), ..s.clone() }
+            })
             .collect();
+        *m.rows.borrow_mut() = rows;
         m.sections.set_vec(crate::home::arrange(shown, store.get_home_editing()));
     });
+    wanted
+}
+
+/// The Home sections where something appears, and whether it is a shortcut.
+pub fn home_places(uri: &str) -> (Vec<String>, bool) {
+    MODELS.with(|m| {
+        let sections = m.sections.iter().filter(|s| s.items.iter().any(|c| c.uri == uri)).map(|s| s.title.to_string()).collect();
+        (sections, m.shortcuts.iter().any(|c| c.uri == uri))
+    })
+}
+
+pub fn section_uris(title: &str) -> Vec<String> {
+    MODELS.with(|m| m.sections.iter().find(|s| s.title == title).map(|s| s.items.iter().map(|c| c.uri.to_string()).collect()).unwrap_or_default())
 }
 
 /// Puts the shortcuts and sections on Home the way the user arranged them.
-pub fn arrange_home(app: &App) {
+pub fn arrange_home(app: &App) -> Vec<String> {
     let store = app.global::<Store>();
     MODELS.with(|m| {
         let library = m.library_all.borrow();
@@ -187,7 +226,7 @@ pub fn arrange_home(app: &App) {
         }
         m.shortcuts.set_vec(shown);
     });
-    filter_home(app, &store.get_home_filter());
+    filter_home(app, &store.get_home_filter())
 }
 
 /// The addresses of the shortcuts and the titles of the sections on Home now.
@@ -238,6 +277,29 @@ pub fn filter_library(app: &App, kind: &str) {
     });
 }
 
+fn section_data(sections: &[models::Section], wanted: &mut Vec<String>) -> Vec<(String, SectionData)> {
+    sections
+        .iter()
+        .map(|s| {
+            let items: Vec<CardData> = s.items.iter().map(|c| card(c, CARD_PX, wanted)).collect();
+            let data = SectionData {
+                eyebrow: s.eyebrow.clone().unwrap_or_default().into(),
+                title: s.title.as_str().into(),
+                items: ModelRc::new(VecModel::from(items)),
+                hidden: false,
+            };
+            (s.kind.clone(), data)
+        })
+        .collect()
+}
+
+pub fn set_recommended(app: &App, sections: &[models::Section]) -> Vec<String> {
+    let mut wanted = Vec::new();
+    MODELS.with(|m| *m.recommended.borrow_mut() = section_data(sections, &mut wanted));
+    wanted.extend(arrange_home(app));
+    wanted
+}
+
 pub fn set_home(app: &App, home: &Home) -> Vec<String> {
     let mut wanted = Vec::new();
     let store = app.global::<Store>();
@@ -255,28 +317,10 @@ pub fn set_home(app: &App, home: &Home) -> Vec<String> {
     MODELS.with(|m| {
         *m.picks.borrow_mut() = home.shortcuts.iter().map(|c| card(c, ROW_PX, &mut wanted)).collect();
 
-        let mut rows = Vec::new();
-        let sections: Vec<(String, SectionData)> = home
-            .sections
-            .iter()
-            .map(|s| {
-                let row = Rc::new(VecModel::from(
-                    s.items.iter().map(|c| card(c, CARD_PX, &mut wanted)).collect::<Vec<_>>(),
-                ));
-                rows.push(row.clone());
-                let data = SectionData {
-                    eyebrow: s.eyebrow.clone().unwrap_or_default().into(),
-                    title: s.title.as_str().into(),
-                    items: ModelRc::from(row),
-                    hidden: false,
-                };
-                (s.kind.clone(), data)
-            })
-            .collect();
-        *m.rows.borrow_mut() = rows;
+        let sections = section_data(&home.sections, &mut wanted);
         *m.sections_all.borrow_mut() = sections;
     });
-    arrange_home(app);
+    wanted.extend(arrange_home(app));
 
     store.set_loading(false);
     wanted
@@ -523,14 +567,16 @@ fn backdrop(image: &Image) -> Option<Image> {
     let pixels = image.to_rgba8()?;
     let source = image::RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.as_bytes().to_vec())?;
     let small = image::imageops::thumbnail(&source, 48, 48);
-    let mut soft = image::imageops::blur(&small, 5.0);
+    let soft = image::imageops::blur(&small, 5.0);
+    // Enlarged smoothly here: stretching 48 pixels straight to the window leaves a faint cross in the middle.
+    let mut soft = image::imageops::resize(&soft, 320, 320, image::imageops::FilterType::CatmullRom);
     for p in soft.pixels_mut() {
         let mean = (p.0[0] as f32 + p.0[1] as f32 + p.0[2] as f32) / 3.0;
         for c in &mut p.0[..3] {
             *c = ((mean + (*c as f32 - mean) * 1.35) * 0.7).clamp(0.0, 255.0) as u8;
         }
     }
-    Some(Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(soft.as_raw(), 48, 48)))
+    Some(Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(soft.as_raw(), 320, 320)))
 }
 
 fn art_color(image: &slint::Image) -> Option<slint::Color> {

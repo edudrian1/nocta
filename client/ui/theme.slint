@@ -16,6 +16,7 @@ export global Theme {
     in-out property <color> track: #4d4d4d;
     in-out property <length> radius: 16px;
     in-out property <bool> ambient: true;
+    in property <float> beat;
     out property <color> glass: root.ambient ? root.surface.transparentize(0.38) : root.surface;
     out property <length> gap: 8px;
     out property <duration> fast: 120ms;

@@ -11,6 +11,7 @@ mod models;
 mod native;
 mod oauth;
 mod player;
+mod recommend;
 mod routes;
 mod vault;
 mod search;
